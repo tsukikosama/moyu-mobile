@@ -5,6 +5,7 @@ import { hostStore, normalizeServerUrl } from '@/services/hostStore'
 import { connectWithHost, connectWithPair, disconnect, pingServer, wsClient } from '@/services/wsClient'
 import { nativeScanQr, parsePairPayload } from '@/services/scanner'
 import type { SavedHost } from '@/types/protocol'
+import AppIcon from './AppIcon.vue'
 
 const emit = defineEmits<{ toast: [message: string] }>()
 
@@ -19,7 +20,6 @@ const hostOnlineMap = ref<Record<string, boolean>>({})
 const editingId = ref('')
 const editingName = ref('')
 
-// Web QR scanner refs
 const videoRef = ref<HTMLVideoElement>()
 const canvasRef = ref<HTMLCanvasElement>()
 let stream: MediaStream | undefined
@@ -79,7 +79,7 @@ async function startWebScan() {
       scanLoop()
     }
   } catch {
-    formError.value = '无法打开摄像头，请使用手动配对或检查浏览器权限'
+    formError.value = '无法打开摄像头，请使用手动配对或检查权限'
     mode.value = 'manual'
   }
 }
@@ -136,14 +136,13 @@ async function checkHost() {
     hostInput.value = url
   } else {
     pingStatus.value = 'fail'
-    formError.value = '无法连接到该地址，请确认电脑端已开启服务且处于同一网络 / Tailscale'
+    formError.value = '无法连接到该地址，请确认电脑端已开启服务且在同一网络 / Tailscale'
   }
 }
 
 function submitManual() {
   formError.value = ''
   const rawHost = hostInput.value.trim()
-  // Allow pasting full QR URL directly
   const asQr = parsePairPayload(rawHost)
   if (asQr) {
     connectWithPair(asQr.url, asQr.pair)
@@ -193,43 +192,60 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="host-page">
-    <div class="host-hero">
-      <div class="brand-mark">M</div>
-      <h1>Moyu Agent</h1>
-      <p class="subtitle">连接桌面端 Agent 工作台，随时审批任务与对话</p>
-    </div>
+    <div class="host-glow" aria-hidden="true"></div>
 
-    <!-- Pending approval state -->
-    <section v-if="wsClient.status === 'pending'" class="card pending-card">
+    <header class="host-hero">
+      <div class="brand-mark">
+        <AppIcon name="logo" :size="28" />
+      </div>
+      <h1>Moyu Agent</h1>
+      <p class="subtitle">随时随地连接桌面工作台，审批计划与对话</p>
+      <span class="hero-pill">
+        <span class="hero-pill-dot"></span>
+        局域网 · Tailscale 直连
+      </span>
+    </header>
+
+    <!-- Pending approval -->
+    <section v-if="wsClient.status === 'pending'" class="card state-card">
       <div class="pulse-ring"></div>
-      <p class="muted-label">等待电脑端确认</p>
+      <div class="state-title">等待电脑端确认</div>
       <div class="device-code">{{ wsClient.pendingDeviceId }}</div>
       <p class="hint">
-        请在电脑端「手机访问」中核对以上设备码，并点击<strong>「允许访问」</strong>。
+        请在电脑端「手机访问」中核对以上设备码<br />点击<strong>「允许访问」</strong>即可完成配对
       </p>
-      <button type="button" class="btn btn-ghost" @click="disconnect()">取消配对</button>
+      <button type="button" class="btn btn-ghost btn-block" @click="disconnect()">取消配对</button>
     </section>
 
-    <!-- Connecting / Reconnecting state -->
-    <section v-else-if="wsClient.status === 'connecting' || wsClient.status === 'reconnecting'" class="card pending-card">
+    <!-- Connecting / Reconnecting -->
+    <section v-else-if="wsClient.status === 'connecting' || wsClient.status === 'reconnecting'" class="card state-card">
       <div class="spinner"></div>
-      <p class="hint">{{ wsClient.notice || '正在连接电脑…' }}</p>
-      <button type="button" class="btn btn-ghost" @click="disconnect()">取消</button>
+      <div class="state-title">{{ wsClient.status === 'reconnecting' ? '正在重新连接' : '正在连接电脑' }}</div>
+      <p class="hint">{{ wsClient.notice || '请稍候…' }}</p>
+      <button type="button" class="btn btn-ghost btn-block" @click="disconnect()">取消</button>
     </section>
 
     <!-- Web QR scanner fallback -->
     <section v-else-if="mode === 'webscan'" class="card scan-card">
+      <div class="card-head">
+        <h2>扫描二维码</h2>
+        <button type="button" class="icon-btn" aria-label="返回" @click="closeSubMode">
+          <AppIcon name="close" />
+        </button>
+      </div>
       <video ref="videoRef" playsinline muted class="scan-video"></video>
       <canvas ref="canvasRef" hidden></canvas>
-      <p class="hint">将电脑端二维码放入取景框内</p>
-      <button type="button" class="btn btn-ghost" @click="closeSubMode">返回</button>
+      <p class="hint">将电脑端「手机访问」二维码放入取景框内</p>
+      <button type="button" class="btn btn-ghost btn-block" @click="closeSubMode">返回</button>
     </section>
 
     <!-- Manual pair form -->
     <section v-else-if="mode === 'manual'" class="card form-card">
       <div class="card-head">
         <h2>手动配对</h2>
-        <button type="button" class="icon-btn" aria-label="返回" @click="closeSubMode">×</button>
+        <button type="button" class="icon-btn" aria-label="返回" @click="closeSubMode">
+          <AppIcon name="close" />
+        </button>
       </div>
       <form class="stack" @submit.prevent="submitManual">
         <label class="field">
@@ -244,7 +260,7 @@ onBeforeUnmount(() => {
               placeholder="例如 192.168.1.10"
               @input="pingStatus = 'idle'"
             />
-            <button type="button" class="btn btn-soft" :disabled="checking" @click="checkHost">
+            <button type="button" class="btn btn-soft ping-btn" :disabled="checking" @click="checkHost">
               {{ checking ? '检测中' : '测试' }}
             </button>
           </div>
@@ -266,7 +282,7 @@ onBeforeUnmount(() => {
           />
         </label>
 
-        <p v-if="formError || wsClient.error" role="alert" class="alert-text">
+        <p v-if="formError || wsClient.error" role="alert" class="alert-banner">
           {{ formError || wsClient.error }}
         </p>
 
@@ -280,23 +296,37 @@ onBeforeUnmount(() => {
         {{ wsClient.error || formError }}
       </p>
 
-      <div class="primary-actions">
-        <button type="button" class="btn btn-primary action-tile" @click="startScan">
-          <span class="tile-icon">⌗</span>
-          <strong>扫码连接</strong>
-          <small>扫描桌面二维码</small>
+      <div class="connect-cards">
+        <button type="button" class="connect-card primary" @click="startScan">
+          <span class="connect-icon">
+            <AppIcon name="qr" :size="24" />
+          </span>
+          <div class="connect-copy">
+            <strong>扫码连接</strong>
+            <small>扫描桌面端「手机访问」二维码，秒级配对</small>
+          </div>
+          <AppIcon name="chevron-right" :size="18" class="connect-arrow" />
         </button>
-        <button type="button" class="btn btn-soft action-tile" @click="openManual">
-          <span class="tile-icon">#</span>
-          <strong>手动配对</strong>
-          <small>IP + 6 位配对码</small>
+
+        <button type="button" class="connect-card secondary" @click="openManual">
+          <span class="connect-icon soft">
+            <AppIcon name="keyboard" :size="22" />
+          </span>
+          <div class="connect-copy">
+            <strong>手动配对</strong>
+            <small>输入局域网 / Tailscale IP 与 6 位配对码</small>
+          </div>
+          <AppIcon name="chevron-right" :size="18" class="connect-arrow muted" />
         </button>
       </div>
 
       <section v-if="hostStore.hosts.length" class="saved-section">
         <div class="section-head">
           <h2>已配对电脑</h2>
-          <button type="button" class="text-btn" @click="refreshHostPings">刷新状态</button>
+          <button type="button" class="text-btn icon-inline" @click="refreshHostPings">
+            <AppIcon name="refresh" :size="14" />
+            <span>刷新</span>
+          </button>
         </div>
 
         <div class="host-list">
@@ -304,30 +334,40 @@ onBeforeUnmount(() => {
             <template v-if="editingId === h.id">
               <div class="input-row">
                 <input v-model="editingName" type="text" maxlength="40" @keyup.enter="saveRename(h.id)" />
-                <button type="button" class="btn btn-primary" @click="saveRename(h.id)">保存</button>
+                <button type="button" class="btn btn-primary ping-btn" @click="saveRename(h.id)">保存</button>
               </div>
             </template>
             <template v-else>
               <button type="button" class="host-main" @click="connectWithHost(h)">
-                <span class="dot" :class="{ online: hostOnlineMap[h.id] }"></span>
+                <span class="host-avatar">
+                  <AppIcon name="laptop" :size="20" />
+                </span>
                 <div class="host-meta">
-                  <strong>{{ h.name }}</strong>
+                  <div class="host-name-row">
+                    <strong>{{ h.name }}</strong>
+                    <span class="status-badge" :class="{ online: hostOnlineMap[h.id] }">
+                      {{ hostOnlineMap[h.id] ? '在线' : '离线' }}
+                    </span>
+                  </div>
                   <small>{{ h.url }}</small>
                 </div>
-                <span class="chevron">›</span>
               </button>
-              <div class="host-actions">
-                <button type="button" class="text-btn" @click="startRename(h)">重命名</button>
-                <button type="button" class="text-btn danger" @click="removeHost(h)">移除</button>
+              <div class="host-item-tools">
+                <button type="button" class="mini-icon-btn" aria-label="重命名" @click="startRename(h)">
+                  <AppIcon name="edit" :size="16" />
+                </button>
+                <button type="button" class="mini-icon-btn danger" aria-label="移除" @click="removeHost(h)">
+                  <AppIcon name="trash" :size="16" />
+                </button>
               </div>
             </template>
           </article>
         </div>
       </section>
 
-      <p class="footer-note">
-        请在电脑端打开 Moyu App → Agent 工作台 → 手机访问，开启服务后扫码或输入配对码连接。
-      </p>
+      <footer class="host-footer">
+        <p>电脑端路径：Moyu App → Agent 工作台 → 手机访问</p>
+      </footer>
     </template>
   </div>
 </template>

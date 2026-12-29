@@ -16,6 +16,7 @@ import {
   phaseLabels,
   type MobileDecideAction
 } from '@/types/protocol'
+import AppIcon from '@/components/AppIcon.vue'
 import HostManager from '@/components/HostManager.vue'
 import SessionDrawer from '@/components/SessionDrawer.vue'
 import NewSessionPanel from '@/components/NewSessionPanel.vue'
@@ -120,11 +121,14 @@ function handleSwitchHost() {
   disconnect()
 }
 
+function handlePrefill(text: string) {
+  messageText.value = text
+}
+
 function handleSubmit() {
   const text = messageText.value.trim()
   if (!text || !online.value) return
 
-  // If task is waiting for clarification, submit as decide(continue, note)
   if (detail.value && currentJob.value?.phase === 'question') {
     const ok = decideJob({
       job: detail.value.id,
@@ -207,7 +211,6 @@ const offError = onWsEvent('error', (text) => {
 })
 
 onMounted(() => {
-  // Auto-connect to last active host if one is saved
   const last = hostStore.activeHost.value ?? hostStore.hosts[0]
   if (last) {
     connectWithHost(last)
@@ -225,13 +228,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="app-shell">
-    <!-- Connection & pairing screen -->
     <HostManager v-if="!state" @toast="showToast" />
 
-    <!-- Connected Workbench -->
     <template v-else>
       <header class="topbar">
-        <button type="button" class="icon-btn" aria-label="会话列表" @click="drawerOpen = true">☰</button>
+        <button type="button" class="icon-btn" aria-label="会话列表" @click="drawerOpen = true">
+          <AppIcon name="menu" />
+        </button>
         <div class="topbar-center">
           <strong>{{ spaceTitle }}</strong>
           <span class="topbar-status">
@@ -246,7 +249,7 @@ onBeforeUnmount(() => {
           :disabled="wsClient.sending"
           @click="selectSession('')"
         >
-          ＋
+          <AppIcon name="plus" />
         </button>
       </header>
 
@@ -280,19 +283,25 @@ onBeforeUnmount(() => {
           @update:team="teamId = $event"
           @update:role="roleIndex = $event"
           @update:engine="engineId = $event"
+          @prefill="handlePrefill"
         />
 
         <ThreadView v-else-if="detail" :detail="detail" @toast="showToast" />
-        <p v-else class="empty-hint">正在加载会话详情…</p>
+        <div v-else class="loading-state">
+          <div class="spinner"></div>
+          <span>正在加载会话…</span>
+        </div>
       </main>
 
       <button
         v-if="selectedId && !pinned"
         type="button"
         class="scroll-bottom-btn"
+        aria-label="回到底部"
         @click="scrollToBottom(true)"
       >
-        ↓ 回到底部
+        <AppIcon name="arrow-down" :size="15" />
+        <span>回到底部</span>
       </button>
 
       <ActionBar
@@ -319,6 +328,8 @@ onBeforeUnmount(() => {
       />
     </template>
 
-    <div v-if="toastMsg" class="toast" role="status">{{ toastMsg }}</div>
+    <Transition name="toast">
+      <div v-if="toastMsg" class="toast" role="status">{{ toastMsg }}</div>
+    </Transition>
   </div>
 </template>

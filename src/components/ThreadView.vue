@@ -1,12 +1,20 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { renderMarkdown } from '@/services/markdown'
 import { isPhaseRunning, type MobileDetail } from '@/types/protocol'
+import AppIcon from './AppIcon.vue'
 
-defineProps<{
+const props = defineProps<{
   detail: MobileDetail
 }>()
 
 const emit = defineEmits<{ toast: [message: string] }>()
+
+const completedSteps = computed(() => props.detail.steps?.filter((s) => s.result).length ?? 0)
+const totalSteps = computed(() => props.detail.steps?.length ?? 0)
+const progressPercent = computed(() =>
+  totalSteps.value ? Math.round((completedSteps.value / totalSteps.value) * 100) : 0
+)
 
 function handleContentClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null
@@ -36,16 +44,28 @@ function handleContentClick(event: MouseEvent) {
 
     <!-- Plan card -->
     <details v-if="detail.plan" class="info-card" :open="detail.phase === 'approval'">
-      <summary>任务计划</summary>
-      <div class="md-body" v-html="renderMarkdown(detail.plan)"></div>
+      <summary class="card-summary">
+        <span>任务计划</span>
+        <span class="summary-tag">点击展开/收起</span>
+      </summary>
+      <div class="md-body plan-body" v-html="renderMarkdown(detail.plan)"></div>
     </details>
 
     <!-- Steps progress -->
-    <section v-if="detail.steps?.length" class="info-card">
-      <div class="card-title">执行步骤 · {{ detail.steps.filter((s) => s.result).length }}/{{ detail.steps.length }}</div>
+    <section v-if="totalSteps" class="info-card">
+      <div class="card-head-inline">
+        <span class="card-title">执行进度</span>
+        <span class="progress-text">{{ completedSteps }} / {{ totalSteps }}</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" :style="{ width: progressPercent + '%' }"></div>
+      </div>
       <ul class="step-list">
         <li v-for="(s, i) in detail.steps" :key="i" :class="{ done: !!s.result }">
-          <span class="step-mark">{{ s.result ? '✓' : i + 1 }}</span>
+          <span class="step-mark">
+            <AppIcon v-if="s.result" name="check" :size="12" />
+            <template v-else>{{ i + 1 }}</template>
+          </span>
           <div class="step-body">
             <strong>{{ detail.roles[s.role] ?? '角色' }}</strong>
             <p>{{ s.task }}</p>

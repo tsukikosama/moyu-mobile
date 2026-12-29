@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
+import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
   modelValue: string
@@ -53,7 +54,12 @@ function onSubmit() {
     <form v-else class="composer-form" @submit.prevent="onSubmit">
       <div v-if="showRolePicker" class="role-row">
         <span>单独提问（不推进任务）</span>
-        <select :value="role" :disabled="sending" @change="emit('update:role', Number(($event.target as HTMLSelectElement).value))">
+        <select
+          class="role-pill-select"
+          :value="role"
+          :disabled="sending"
+          @change="emit('update:role', Number(($event.target as HTMLSelectElement).value))"
+        >
           <option v-for="(r, i) in roles" :key="i" :value="i">{{ r }}</option>
         </select>
       </div>
@@ -70,10 +76,12 @@ function onSubmit() {
         ></textarea>
         <button
           type="submit"
-          class="btn btn-primary send-btn"
+          class="send-circle"
+          :class="{ ready: !disabled && !sending && modelValue.trim(), queueing: running }"
           :disabled="disabled || sending || !modelValue.trim()"
+          :aria-label="running ? '排队发送' : '发送消息'"
         >
-          {{ running ? '排队' : '发送' }}
+          <AppIcon name="send" :size="18" />
         </button>
       </div>
     </form>
