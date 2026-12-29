@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import jsQR from 'jsqr'
 import { hostStore, normalizeServerUrl } from '@/services/hostStore'
-import { connectWithHost, connectWithPair, disconnect, pingServer, wsClient } from '@/services/wsClient'
+import { connectWithHost, connectWithPair, disconnect, pingServer, reconnectNow, wsClient } from '@/services/wsClient'
 import { nativeScanQr, parsePairPayload } from '@/services/scanner'
 import type { SavedHost } from '@/types/protocol'
 import AppIcon from './AppIcon.vue'
@@ -222,6 +222,14 @@ onBeforeUnmount(() => {
       <div class="spinner"></div>
       <div class="state-title">{{ wsClient.status === 'reconnecting' ? '正在重新连接' : '正在连接电脑' }}</div>
       <p class="hint">{{ wsClient.notice || '请稍候…' }}</p>
+      <button
+        v-if="wsClient.status === 'reconnecting'"
+        type="button"
+        class="btn btn-primary btn-block"
+        @click="reconnectNow()"
+      >
+        立即重连
+      </button>
       <button type="button" class="btn btn-ghost btn-block" @click="disconnect()">取消</button>
     </section>
 

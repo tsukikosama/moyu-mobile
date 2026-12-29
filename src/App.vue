@@ -6,6 +6,7 @@ import {
   decideJob,
   disconnect,
   onWsEvent,
+  reconnectNow,
   sendMessage,
   watchJob,
   wsClient
@@ -81,8 +82,8 @@ const placeholder = computed(() => {
 })
 
 const statusText = computed(() => {
-  if (wsClient.status === 'reconnecting') return '正在重连…'
-  if (!online.value) return '未连接'
+  if (wsClient.status === 'reconnecting') return '正在重连… · 点此重试'
+  if (!online.value) return '未连接 · 点此重连'
   if (currentJob.value) return phaseLabels[currentJob.value.phase]
   return wsClient.hostName || '已连接'
 })
@@ -267,7 +268,11 @@ onBeforeUnmount(() => {
           <button type="button" class="icon-btn" aria-label="返回" @click="activeModule = null">
             <AppIcon name="arrow-left" />
           </button>
-          <div class="topbar-center">
+          <div
+            class="topbar-center"
+            :style="!online ? 'cursor: pointer' : undefined"
+            @click="!online && reconnectNow()"
+          >
             <strong>{{ activeModule.name }}</strong>
             <span class="topbar-status">
               <span class="status-dot" :class="{ online }"></span>
@@ -311,7 +316,11 @@ onBeforeUnmount(() => {
             <AppIcon name="menu" />
           </button>
 
-          <div class="topbar-center">
+          <div
+            class="topbar-center"
+            :style="!online ? 'cursor: pointer' : undefined"
+            @click="!online && reconnectNow()"
+          >
             <strong>{{ spaceTitle }}</strong>
             <span class="topbar-status">
               <span class="status-dot" :class="{ online }"></span>

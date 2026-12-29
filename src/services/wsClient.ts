@@ -126,14 +126,24 @@ export function onWsEvent<K extends keyof EventListenerMap>(
   return () => listeners[event].delete(fn)
 }
 
+const CONNECT_TIMEOUT_MS = 8000
+const HEARTBEAT_INTERVAL_MS = 15000
+const PONG_TIMEOUT_MS = 4000
+const RESUME_PING_TIMEOUT_MS = 2500
+
 let socket: WebSocket | undefined
 let retryTimer: number | undefined
+let connectTimer: number | undefined
+let heartbeatTimer: number | undefined
+let pongTimer: number | undefined
 let retryAttempt = 0
 let intentionalClose = false
 let currentPairKey = ''
 let currentToken = ''
 let watchedJobId = ''
 let lifecycleBound = false
+let appActive = typeof document === 'undefined' ? true : !document.hidden
+let lastResumeAt = 0
 
 function clearRetry() {
   if (retryTimer !== undefined) {
@@ -142,41 +152,141 @@ function clearRetry() {
   }
 }
 
+function clearConnectTimer() {
+  if (connectTimer !== undefined) {
+    window.clearTimeout(connectTimer)
+    connectTimer = undefined
+  }
+}
+
+function clearHeartbeat() {
+  if (heartbeatTimer !== undefined) {
+    window.clearInterval(heartbeatTimer)
+    heartbeatTimer = undefined
+  }
+  if (pongTimer !== undefined) {
+    window.clearTimeout(pongTimer)
+    pongTimer = undefined
+  }
+}
+
+function clearAllTimers() {
+  clearRetry()
+  clearConnectTimer()
+  clearHeartbeat()
+}
+
+function detachAndClose(ws: WebSocket | undefined) {
+  if (!ws) return
+  ws.onopen = null
+  ws.onmessage = null
+  ws.onerror = null
+  ws.onclose = null
+  if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+    ws.close()
+  }
+}
+
+function scheduleRetry(url: string) {
+  clearRetry()
+  if (intentionalClose || !currentToken) return
+  if (!appActive || document.hidden) {
+    wsClient.status = 'reconnecting'
+    wsClient.notice = '连接已暂停，返回应用后自动重连…'
+    return
+  }
+  retryAttempt = Math.min(retryAttempt + 1, 4)
+  const delay = Math.min(2000 * Math.pow(1.6, retryAttempt - 1), 8000)
+  wsClient.status = 'reconnecting'
+  wsClient.notice = `连接中断，${Math.round(delay / 1000)} 秒后自动重连…`
+  retryTimer = window.setTimeout(() => openSocket(url, '', currentToken), delay)
+}
+
+function sendPing(timeoutMs: number) {
+  if (!socket || socket.readyState !== WebSocket.OPEN || wsClient.status !== 'connected') return
+  if (pongTimer !== undefined) {
+    window.clearTimeout(pongTimer)
+    pongTimer = undefined
+  }
+  try {
+    socket.send(JSON.stringify({ type: 'ping' }))
+  } catch {
+    reconnectNow()
+    return
+  }
+  pongTimer = window.setTimeout(() => {
+    pongTimer = undefined
+    reconnectNow()
+  }, timeoutMs)
+}
+
+function startHeartbeat() {
+  clearHeartbeat()
+  if (!wsClient.capabilities.includes('ping')) return
+  heartbeatTimer = window.setInterval(() => {
+    if (!appActive || document.hidden) return
+    sendPing(PONG_TIMEOUT_MS)
+  }, HEARTBEAT_INTERVAL_MS)
+}
+
+export function reconnectNow() {
+  if (intentionalClose || !wsClient.hostUrl || !currentToken) return
+  clearAllTimers()
+  retryAttempt = 0
+  openSocket(wsClient.hostUrl, '', currentToken)
+}
+
 function bindLifecycle() {
   if (lifecycleBound) return
   lifecycleBound = true
+  const onBackground = () => {
+    appActive = false
+    clearRetry()
+  }
   const tryResume = () => {
+    appActive = true
     if (intentionalClose || !wsClient.hostUrl || !currentToken) return
-    if (!socket || socket.readyState === WebSocket.CLOSED) {
-      clearRetry()
-      retryAttempt = 0
-      openSocket(wsClient.hostUrl, '', currentToken)
+    const now = Date.now()
+    if (now - lastResumeAt < 500) return
+    lastResumeAt = now
+    if (!socket || socket.readyState !== WebSocket.OPEN || wsClient.status !== 'connected') {
+      reconnectNow()
+      return
+    }
+    if (wsClient.capabilities.includes('ping')) {
+      sendPing(RESUME_PING_TIMEOUT_MS)
+    } else {
+      reconnectNow()
     }
   }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) tryResume()
+    if (document.hidden) onBackground()
+    else tryResume()
+  })
+  window.addEventListener('online', () => {
+    if (appActive && !document.hidden) tryResume()
   })
   if (Capacitor.isNativePlatform()) {
     void App.addListener('appStateChange', ({ isActive }) => {
       if (isActive) tryResume()
+      else onBackground()
     })
   }
 }
 
 function openSocket(rawUrl: string, pairKey: string, token: string) {
   bindLifecycle()
-  clearRetry()
+  clearAllTimers()
   intentionalClose = false
   const url = normalizeServerUrl(rawUrl)
   wsClient.hostUrl = url
   currentPairKey = pairKey
   currentToken = token
   wsClient.error = ''
-  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+  if (socket) {
     const old = socket
     socket = undefined
-    old.onclose = null
-    old.close()
+    detachAndClose(old)
   }
 
   wsClient.status = retryAttempt > 0 ? 'reconnecting' : 'connecting'
@@ -193,7 +303,23 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
   }
   socket = ws
 
+  connectTimer = window.setTimeout(() => {
+    connectTimer = undefined
+    if (socket !== ws) return
+    socket = undefined
+    detachAndClose(ws)
+    if (currentPairKey && !currentToken) {
+      currentPairKey = ''
+      wsClient.status = 'error'
+      wsClient.notice = ''
+      wsClient.error = '连接超时，请确认电脑端已开启服务且在同一网络。'
+      return
+    }
+    scheduleRetry(url)
+  }, CONNECT_TIMEOUT_MS)
+
   ws.onopen = () => {
+    if (socket !== ws) return
     ws.send(
       JSON.stringify({
         type: currentPairKey ? 'pair' : 'auth',
@@ -205,13 +331,22 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
   }
 
   ws.onmessage = (event) => {
+    if (socket !== ws) return
     let msg: Record<string, any>
     try {
       msg = JSON.parse(event.data)
     } catch {
       return
     }
+    if (pongTimer !== undefined) {
+      window.clearTimeout(pongTimer)
+      pongTimer = undefined
+    }
+    if (msg.type === 'pong') {
+      return
+    }
     if (msg.type === 'pending') {
+      clearConnectTimer()
       currentPairKey = ''
       currentToken = ''
       wsClient.pendingDeviceId = String(msg.id ?? '')
@@ -221,8 +356,10 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       return
     }
     if (msg.type === 'state') {
+      clearConnectTimer()
       const wasOffline = wsClient.status !== 'connected'
       retryAttempt = 0
+      currentPairKey = ''
       wsClient.status = 'connected'
       wsClient.pendingDeviceId = ''
       wsClient.notice = ''
@@ -246,6 +383,7 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       if (wasOffline && watchedJobId) {
         ws.send(JSON.stringify({ type: 'watch', job: watchedJobId }))
       }
+      startHeartbeat()
       listeners.state.forEach((fn) => fn(msg.state, wsClient.detail))
       return
     }
@@ -279,6 +417,8 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
   ws.onclose = (event) => {
     if (socket !== ws) return
     socket = undefined
+    clearConnectTimer()
+    clearHeartbeat()
     const wasSending = wsClient.sending
     wsClient.sending = false
     wsClient.deciding = false
@@ -287,6 +427,10 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
     }
     if (intentionalClose) {
       wsClient.status = 'idle'
+      return
+    }
+    if (event.code === 4002) {
+      if (currentToken) scheduleRetry(url)
       return
     }
     if (event.code === 4001 || (!currentToken && !currentPairKey)) {
@@ -302,11 +446,7 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       wsClient.error = wsClient.error || '授权已失效或配对码已过期，请重新扫码或输入配对码。'
       return
     }
-    retryAttempt = Math.min(retryAttempt + 1, 4)
-    const delay = Math.min(2000 * Math.pow(1.6, retryAttempt - 1), 8000)
-    wsClient.status = 'reconnecting'
-    wsClient.notice = `连接中断，${Math.round(delay / 1000)} 秒后自动重连…`
-    retryTimer = window.setTimeout(() => openSocket(url, '', currentToken), delay)
+    scheduleRetry(url)
   }
 
   ws.onerror = () => {
@@ -334,12 +474,11 @@ export function connectWithHost(host: SavedHost) {
 
 export function disconnect() {
   intentionalClose = true
-  clearRetry()
+  clearAllTimers()
   if (socket) {
     const old = socket
     socket = undefined
-    old.onclose = null
-    old.close()
+    detachAndClose(old)
   }
   currentPairKey = ''
   currentToken = ''

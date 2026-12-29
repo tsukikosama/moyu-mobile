@@ -1,6 +1,6 @@
 {
   "name": "moyu-mobile",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Moyu Agent 手机连接客户端 (Capacitor + Vue 3)",
   "type": "module",
