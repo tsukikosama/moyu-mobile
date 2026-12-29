@@ -26,6 +26,13 @@
    ```
 4. 可在桌面端 `GET /api/ping` 与 `state` 同步载荷中的 `capabilities` 数组声明能力，手机端模块可通过 `requiresCapability` 自动判断是否可用。
 
+## 自动更新机制
+
+- 每次推送到 `main` 分支时，GitHub Actions 会自动将 `package.json` 的 `version` 与 `github.run_number` 写入 App 与 Android `versionName` / `versionCode`，并同时发布 `Moyu-Agent.apk` 与 `version.json` 到 GitHub Releases (`latest`)。
+- App 启动时会自动静默检测最新版本；也可以在 **「我的 → 检查更新」** 手动触发。
+- 发现新版本后，Android 端支持**应用内下载（显示实时进度）并自动拉起系统安装器**覆盖安装（首次安装需允许「安装未知应用」权限）。
+- 发布正式大/小版本时，只需修改 `package.json` 中的 `"version"` 字段并推送即可。
+
 ## 快速开发预览
 
 ```bash

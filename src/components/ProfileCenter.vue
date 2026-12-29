@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { hostStore } from '@/services/hostStore'
 import { applyTheme, themeMode, type ThemeMode } from '@/services/themeStore'
+import { checkForUpdates, CURRENT_BUILD, CURRENT_VERSION, updateState } from '@/services/updater'
 import { connectWithHost, wsClient } from '@/services/wsClient'
 import AppIcon, { type IconName } from './AppIcon.vue'
 
@@ -18,6 +19,15 @@ const themeOptions: { id: ThemeMode; label: string; icon: IconName }[] = [
 function setTheme(mode: ThemeMode) {
   applyTheme(mode)
   emit('toast', mode === 'auto' ? '已切换为跟随系统' : mode === 'dark' ? '已切换为深色模式' : '已切换为浅色模式')
+}
+
+async function handleCheckUpdate() {
+  const result = await checkForUpdates(false)
+  if (result === 'up_to_date') {
+    emit('toast', `当前已是最新版本 v${CURRENT_VERSION}`)
+  } else if (result === 'error') {
+    emit('toast', updateState.error || '检查更新失败，请稍后重试')
+  }
 }
 </script>
 
@@ -101,11 +111,23 @@ function setTheme(mode: ThemeMode) {
       </div>
     </div>
 
-    <!-- About -->
+    <!-- About & Updates -->
     <div class="card about-card">
       <div class="setting-row">
         <span class="setting-label">应用版本</span>
-        <strong>Moyu Agent v1.0.0</strong>
+        <strong>v{{ CURRENT_VERSION }}<template v-if="CURRENT_BUILD > 0"> (#{{ CURRENT_BUILD }})</template></strong>
+      </div>
+      <div class="setting-row">
+        <span class="setting-label">版本更新</span>
+        <button
+          type="button"
+          class="update-check-btn"
+          :disabled="updateState.checking"
+          @click="handleCheckUpdate"
+        >
+          <span v-if="updateState.available" class="update-dot"></span>
+          <span>{{ updateState.checking ? '检查中…' : updateState.available ? '发现新版本' : '检查更新' }}</span>
+        </button>
       </div>
       <div class="setting-row">
         <span class="setting-label">通信协议</span>

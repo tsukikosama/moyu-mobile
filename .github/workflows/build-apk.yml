@@ -31,10 +31,20 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Read app version
+        id: meta
+        run: |
+          APP_VERSION=$(node -p "require('./package.json').version")
+          APP_BUILD="${{ github.run_number }}"
+          echo "version=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$APP_BUILD" >> "$GITHUB_OUTPUT"
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile || pnpm install
 
       - name: Type check & build web assets
+        env:
+          APP_BUILD: ${{ steps.meta.outputs.build }}
         run: pnpm type-check && pnpm build
 
       - name: Sync Capacitor Android
@@ -44,22 +54,50 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug \
+            -PAPP_VERSION_NAME="${{ steps.meta.outputs.version }}" \
+            -PAPP_VERSION_CODE="${{ steps.meta.outputs.build }}"
 
-      - name: Prepare APK file
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk Moyu-Agent.apk
+      - name: Prepare APK and version.json
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          APP_BUILD: ${{ steps.meta.outputs.build }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Moyu-Agent.apk
+          node -e '
+            const fs = require("fs");
+            const payload = {
+              version: process.env.APP_VERSION,
+              build: Number(process.env.APP_BUILD),
+              apkUrl: "https://github.com/tsukikosama/moyu-mobile/releases/latest/download/Moyu-Agent.apk",
+              releaseUrl: "https://github.com/tsukikosama/moyu-mobile/releases/latest",
+              notes: (process.env.COMMIT_MSG || "常规功能优化与问题修复").trim(),
+              publishedAt: new Date().toISOString()
+            };
+            fs.writeFileSync("version.json", JSON.stringify(payload, null, 2));
+          '
+          cat version.json
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: moyu-agent-debug-apk
-          path: Moyu-Agent.apk
+          path: |
+            Moyu-Agent.apk
+            version.json
 
-      - name: Publish direct APK to GitHub Releases
+      - name: Publish direct APK & version.json to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Moyu Agent (Latest APK)
-          body: "Direct Android APK download for Moyu Agent. Built from commit `${{ github.sha }}`."
-          files: Moyu-Agent.apk
+          name: Moyu Agent v${{ steps.meta.outputs.version }} (Build #${{ steps.meta.outputs.build }})
+          body: |
+            Direct Android APK download for **Moyu Agent v${{ steps.meta.outputs.version }} (Build #${{ steps.meta.outputs.build }})**.
+
+            - Commit: `${{ github.sha }}`
+            - Auto-update manifest: `version.json`
+          files: |
+            Moyu-Agent.apk
+            version.json
           make_latest: true

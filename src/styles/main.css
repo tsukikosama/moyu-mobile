@@ -1922,6 +1922,148 @@ select {
   font-size: 0.85rem;
 }
 
+.update-check-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  color: var(--brand);
+  font-size: 0.85rem;
+  font-weight: 600;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  background: var(--brand-soft);
+}
+
+.update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+/* ===========================
+   Update Modal
+   =========================== */
+.update-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(6, 16, 12, 0.55);
+  z-index: 250;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 1rem;
+  padding-bottom: calc(1rem + var(--safe-bottom));
+  backdrop-filter: blur(2px);
+}
+
+.update-modal {
+  width: 100%;
+  max-width: 26rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  padding: 1.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  box-shadow: var(--shadow-lg);
+}
+
+.update-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.update-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.update-head h2 {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.update-ver-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  margin-top: 0.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ver-old {
+  color: var(--muted);
+}
+
+.ver-arrow {
+  color: var(--muted);
+}
+
+.ver-new {
+  color: var(--brand);
+  font-weight: 700;
+  background: var(--brand-soft);
+  padding: 0.08rem 0.48rem;
+  border-radius: 999px;
+}
+
+.update-notes {
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  background: var(--bg);
+  border-radius: 12px;
+  padding: 0.7rem 0.85rem;
+  max-height: 9rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.update-progress .progress-track {
+  margin-bottom: 0;
+  height: 6px;
+}
+
+.update-progress small {
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.update-sub-actions {
+  display: flex;
+  justify-content: center;
+  gap: 1.5rem;
+}
+
+.text-btn.muted {
+  color: var(--muted);
+}
+
 .composer-error {
   margin: 0 0 0.4rem;
   color: var(--warn);

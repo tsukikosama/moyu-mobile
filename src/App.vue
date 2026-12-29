@@ -27,6 +27,8 @@ import ComposerBar from '@/components/ComposerBar.vue'
 import BottomTabBar, { type AppTab } from '@/components/BottomTabBar.vue'
 import ToolsHub from '@/components/ToolsHub.vue'
 import ProfileCenter from '@/components/ProfileCenter.vue'
+import UpdateModal from '@/components/UpdateModal.vue'
+import { checkForUpdates } from '@/services/updater'
 
 const activeTab = ref<AppTab>('workbench')
 const activeModule = ref<MobileModule | null>(null)
@@ -240,6 +242,9 @@ onMounted(() => {
   if (last) {
     connectWithHost(last)
   }
+  window.setTimeout(() => {
+    void checkForUpdates(true)
+  }, 1500)
 })
 
 onBeforeUnmount(() => {
@@ -409,6 +414,8 @@ onBeforeUnmount(() => {
 
       <BottomTabBar v-if="showBottomTabs" v-model:active="activeTab" />
     </template>
+
+    <UpdateModal @toast="showToast" />
 
     <Transition name="toast">
       <div v-if="toastMsg" class="toast" role="status">{{ toastMsg }}</div>
