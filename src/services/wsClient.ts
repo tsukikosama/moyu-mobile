@@ -71,6 +71,7 @@ export const wsClient = reactive({
   status: 'idle' as ConnectionStatus,
   hostUrl: '',
   hostName: '',
+  capabilities: [] as string[],
   pendingDeviceId: '',
   notice: '',
   error: '',
@@ -79,6 +80,29 @@ export const wsClient = reactive({
   sending: false,
   deciding: false
 })
+
+type RawMessageHandler = (msg: Record<string, any>) => void
+const rawListeners = new Map<string, Set<RawMessageHandler>>()
+
+export function onRawMessage(type: string, handler: RawMessageHandler): () => void {
+  let set = rawListeners.get(type)
+  if (!set) {
+    set = new Set()
+    rawListeners.set(type, set)
+  }
+  set.add(handler)
+  return () => {
+    set?.delete(handler)
+  }
+}
+
+export function sendRaw(type: string, payload: Record<string, unknown> = {}): boolean {
+  if (!socket || socket.readyState !== WebSocket.OPEN || wsClient.status !== 'connected') {
+    return false
+  }
+  socket.send(JSON.stringify({ ...payload, type }))
+  return true
+}
 
 type EventListenerMap = {
   sent: (id: string) => void
@@ -205,6 +229,9 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       if (typeof msg.hostName === 'string' && msg.hostName) {
         wsClient.hostName = msg.hostName
       }
+      if (Array.isArray(msg.capabilities)) {
+        wsClient.capabilities = msg.capabilities.filter((c): c is string => typeof c === 'string')
+      }
       if (typeof msg.token === 'string' && msg.token) {
         currentToken = msg.token
         hostStore.upsertHost({
@@ -242,6 +269,10 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       const text = String(msg.text ?? '操作失败')
       wsClient.error = text
       listeners.error.forEach((fn) => fn(text))
+      return
+    }
+    if (typeof msg.type === 'string') {
+      rawListeners.get(msg.type)?.forEach((fn) => fn(msg))
     }
   }
 
@@ -314,6 +345,7 @@ export function disconnect() {
   currentToken = ''
   watchedJobId = ''
   wsClient.status = 'idle'
+  wsClient.capabilities = []
   wsClient.pendingDeviceId = ''
   wsClient.notice = ''
   wsClient.error = ''

@@ -16,6 +16,7 @@ import {
   phaseLabels,
   type MobileDecideAction
 } from '@/types/protocol'
+import type { MobileModule } from '@/modules/registry'
 import AppIcon from '@/components/AppIcon.vue'
 import HostManager from '@/components/HostManager.vue'
 import SessionDrawer from '@/components/SessionDrawer.vue'
@@ -23,7 +24,12 @@ import NewSessionPanel from '@/components/NewSessionPanel.vue'
 import ThreadView from '@/components/ThreadView.vue'
 import ActionBar from '@/components/ActionBar.vue'
 import ComposerBar from '@/components/ComposerBar.vue'
+import BottomTabBar, { type AppTab } from '@/components/BottomTabBar.vue'
+import ToolsHub from '@/components/ToolsHub.vue'
+import ProfileCenter from '@/components/ProfileCenter.vue'
 
+const activeTab = ref<AppTab>('workbench')
+const activeModule = ref<MobileModule | null>(null)
 const drawerOpen = ref(false)
 const spaceId = ref('')
 const selectedId = ref('')
@@ -40,6 +46,10 @@ let toastTimer: number | undefined
 const state = computed(() => wsClient.appState)
 const detail = computed(() => wsClient.detail)
 const online = computed(() => wsClient.status === 'connected')
+
+const showBottomTabs = computed(
+  () => !!state.value && !activeModule.value && !(activeTab.value === 'workbench' && selectedId.value)
+)
 
 const currentJobs = computed(() => state.value?.jobs.filter((j) => j.space === spaceId.value) ?? [])
 const currentJob = computed(() => currentJobs.value.find((j) => j.id === selectedId.value))
@@ -101,6 +111,8 @@ function onScroll() {
 function selectSession(id = '') {
   if (wsClient.sending) return
   drawerOpen.value = false
+  activeTab.value = 'workbench'
+  activeModule.value = null
   selectedId.value = id
   const found = currentJobs.value.find((j) => j.id === id)
   roleIndex.value = found?.chatRole ?? 0
@@ -110,6 +122,17 @@ function selectSession(id = '') {
   scrollToBottom(true)
 }
 
+function openModule(mod: MobileModule) {
+  if (mod.tab) {
+    activeModule.value = null
+    activeTab.value = mod.tab
+    return
+  }
+  if (mod.component) {
+    activeModule.value = mod
+  }
+}
+
 function changeSpace(id: string) {
   spaceId.value = id
   selectSession('')
@@ -117,7 +140,9 @@ function changeSpace(id: string) {
 
 function handleSwitchHost() {
   drawerOpen.value = false
+  activeModule.value = null
   selectedId.value = ''
+  activeTab.value = 'workbench'
   disconnect()
 }
 
@@ -231,101 +256,158 @@ onBeforeUnmount(() => {
     <HostManager v-if="!state" @toast="showToast" />
 
     <template v-else>
-      <header class="topbar">
-        <button type="button" class="icon-btn" aria-label="会话列表" @click="drawerOpen = true">
-          <AppIcon name="menu" />
-        </button>
-        <div class="topbar-center">
-          <strong>{{ spaceTitle }}</strong>
-          <span class="topbar-status">
-            <span class="status-dot" :class="{ online }"></span>
-            {{ statusText }}
-          </span>
-        </div>
-        <button
-          type="button"
-          class="icon-btn"
-          aria-label="新建会话"
-          :disabled="wsClient.sending"
-          @click="selectSession('')"
-        >
-          <AppIcon name="plus" />
-        </button>
-      </header>
+      <!-- Standalone Module View -->
+      <template v-if="activeModule">
+        <header class="topbar">
+          <button type="button" class="icon-btn" aria-label="返回" @click="activeModule = null">
+            <AppIcon name="arrow-left" />
+          </button>
+          <div class="topbar-center">
+            <strong>{{ activeModule.name }}</strong>
+            <span class="topbar-status">
+              <span class="status-dot" :class="{ online }"></span>
+              {{ online ? '已连接' : '未连接' }}
+            </span>
+          </div>
+          <span class="icon-spacer"></span>
+        </header>
+        <main class="thread-scroll">
+          <component :is="activeModule.component" @toast="showToast" />
+        </main>
+      </template>
 
-      <SessionDrawer
-        :open="drawerOpen"
-        :spaces="state.spaces"
-        :space-id="spaceId"
-        :jobs="state.jobs"
-        :selected-id="selectedId"
-        :host-name="wsClient.hostName"
-        :host-url="wsClient.hostUrl"
-        :sending="wsClient.sending"
-        @close="drawerOpen = false"
-        @update:space-id="changeSpace"
-        @select="selectSession"
-        @switch-host="handleSwitchHost"
-      />
+      <!-- Tools Hub Tab -->
+      <template v-else-if="activeTab === 'tools'">
+        <main class="thread-scroll tab-scroll">
+          <ToolsHub @open="openModule" @toast="showToast" />
+        </main>
+      </template>
 
-      <main ref="threadRef" class="thread-scroll" @scroll="onScroll">
-        <NewSessionPanel
-          v-if="!selectedId"
-          :teams="state.teams"
-          :engines="state.engines"
-          :roles="currentRoles"
-          :task="isTask"
-          :team="teamId"
-          :role="roleIndex"
-          :engine="engineId"
-          :disabled="wsClient.sending"
-          @update:task="isTask = $event"
-          @update:team="teamId = $event"
-          @update:role="roleIndex = $event"
-          @update:engine="engineId = $event"
-          @prefill="handlePrefill"
+      <!-- Profile / Settings Tab -->
+      <template v-else-if="activeTab === 'me'">
+        <main class="thread-scroll tab-scroll">
+          <ProfileCenter @switch-host="handleSwitchHost" @toast="showToast" />
+        </main>
+      </template>
+
+      <!-- Workbench Tab -->
+      <template v-else>
+        <header class="topbar">
+          <button
+            v-if="selectedId"
+            type="button"
+            class="icon-btn"
+            aria-label="返回工作台"
+            @click="selectSession('')"
+          >
+            <AppIcon name="arrow-left" />
+          </button>
+          <button v-else type="button" class="icon-btn" aria-label="会话列表" @click="drawerOpen = true">
+            <AppIcon name="menu" />
+          </button>
+
+          <div class="topbar-center">
+            <strong>{{ spaceTitle }}</strong>
+            <span class="topbar-status">
+              <span class="status-dot" :class="{ online }"></span>
+              {{ statusText }}
+            </span>
+          </div>
+
+          <div class="topbar-right">
+            <button v-if="selectedId" type="button" class="icon-btn" aria-label="历史会话" @click="drawerOpen = true">
+              <AppIcon name="menu" :size="19" />
+            </button>
+            <button
+              v-else
+              type="button"
+              class="icon-btn"
+              aria-label="新建会话"
+              :disabled="wsClient.sending"
+              @click="selectSession('')"
+            >
+              <AppIcon name="plus" />
+            </button>
+          </div>
+        </header>
+
+        <SessionDrawer
+          :open="drawerOpen"
+          :spaces="state.spaces"
+          :space-id="spaceId"
+          :jobs="state.jobs"
+          :selected-id="selectedId"
+          :host-name="wsClient.hostName"
+          :host-url="wsClient.hostUrl"
+          :sending="wsClient.sending"
+          @close="drawerOpen = false"
+          @update:space-id="changeSpace"
+          @select="selectSession"
+          @switch-host="handleSwitchHost"
         />
 
-        <ThreadView v-else-if="detail" :detail="detail" @toast="showToast" />
-        <div v-else class="loading-state">
-          <div class="spinner"></div>
-          <span>正在加载会话…</span>
-        </div>
-      </main>
+        <main ref="threadRef" class="thread-scroll" @scroll="onScroll">
+          <NewSessionPanel
+            v-if="!selectedId"
+            :teams="state.teams"
+            :engines="state.engines"
+            :roles="currentRoles"
+            :task="isTask"
+            :team="teamId"
+            :role="roleIndex"
+            :engine="engineId"
+            :disabled="wsClient.sending"
+            @update:task="isTask = $event"
+            @update:team="teamId = $event"
+            @update:role="roleIndex = $event"
+            @update:engine="engineId = $event"
+            @prefill="handlePrefill"
+          />
 
-      <button
-        v-if="selectedId && !pinned"
-        type="button"
-        class="scroll-bottom-btn"
-        aria-label="回到底部"
-        @click="scrollToBottom(true)"
-      >
-        <AppIcon name="arrow-down" :size="15" />
-        <span>回到底部</span>
-      </button>
+          <ThreadView v-else-if="detail" :detail="detail" @toast="showToast" />
+          <div v-else class="loading-state">
+            <div class="spinner"></div>
+            <span>正在加载会话…</span>
+          </div>
+        </main>
 
-      <ActionBar
-        v-if="selectedId && detail"
-        :detail="detail"
-        :online="online"
-        :deciding="wsClient.deciding"
-        @decide="handleDecide"
-      />
+        <button
+          v-if="selectedId && !pinned"
+          type="button"
+          class="scroll-bottom-btn"
+          aria-label="回到底部"
+          @click="scrollToBottom(true)"
+        >
+          <AppIcon name="arrow-down" :size="15" />
+          <span>回到底部</span>
+        </button>
 
-      <ComposerBar
-        v-model="messageText"
-        v-model:role="roleIndex"
-        :roles="currentRoles"
-        :show-role-picker="!!(currentJob && currentJob.chatRole == null && currentJob.phase !== 'question')"
-        :disabled="!online || !spaceId || (selectedId ? !detail : !currentRoles.length)"
-        :sending="wsClient.sending"
-        :running="running"
-        :locked="locked"
-        :locked-label="lockedLabel"
-        :placeholder="placeholder"
-        :error="wsClient.error"
-        @submit="handleSubmit"
-      />
+        <ActionBar
+          v-if="selectedId && detail"
+          :detail="detail"
+          :online="online"
+          :deciding="wsClient.deciding"
+          @decide="handleDecide"
+        />
+
+        <ComposerBar
+          v-model="messageText"
+          v-model:role="roleIndex"
+          :class="{ 'above-tabs': showBottomTabs }"
+          :roles="currentRoles"
+          :show-role-picker="!!(currentJob && currentJob.chatRole == null && currentJob.phase !== 'question')"
+          :disabled="!online || !spaceId || (selectedId ? !detail : !currentRoles.length)"
+          :sending="wsClient.sending"
+          :running="running"
+          :locked="locked"
+          :locked-label="lockedLabel"
+          :placeholder="placeholder"
+          :error="wsClient.error"
+          @submit="handleSubmit"
+        />
+      </template>
+
+      <BottomTabBar v-if="showBottomTabs" v-model:active="activeTab" />
     </template>
 
     <Transition name="toast">

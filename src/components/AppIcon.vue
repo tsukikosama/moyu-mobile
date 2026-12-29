@@ -18,6 +18,17 @@ export type IconName =
   | 'sparkle'
   | 'switch'
   | 'logo'
+  | 'grid'
+  | 'user'
+  | 'arrow-left'
+  | 'sun'
+  | 'moon'
+  | 'monitor'
+  | 'cpu'
+  | 'bulb'
+  | 'bolt'
+  | 'compass'
+  | 'link'
 
 withDefaults(
   defineProps<{
@@ -114,6 +125,50 @@ withDefaults(
     <template v-else-if="name === 'logo'">
       <path d="M5 18V7.5L12 14l7-6.5V18" stroke-width="2.4" />
       <circle cx="12" cy="5.2" r="1.4" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'grid'">
+      <rect x="4" y="4" width="6.5" height="6.5" rx="1.6" />
+      <rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6" />
+      <rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6" />
+      <rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6" />
+    </template>
+    <template v-else-if="name === 'user'">
+      <circle cx="12" cy="8.5" r="3.8" />
+      <path d="M5 19.5c0-3.2 3.1-5.5 7-5.5s7 2.3 7 5.5" />
+    </template>
+    <template v-else-if="name === 'arrow-left'">
+      <line x1="19" y1="12" x2="5" y2="12" />
+      <polyline points="11 6 5 12 11 18" />
+    </template>
+    <template v-else-if="name === 'sun'">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </template>
+    <template v-else-if="name === 'moon'">
+      <path d="M20 14.5A8 8 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5Z" />
+    </template>
+    <template v-else-if="name === 'monitor'">
+      <rect x="3" y="4" width="18" height="12" rx="2" />
+      <path d="M8 20h8M12 16v4" />
+    </template>
+    <template v-else-if="name === 'cpu'">
+      <rect x="6" y="6" width="12" height="12" rx="2" />
+      <rect x="9.5" y="9.5" width="5" height="5" rx="0.8" />
+      <path d="M9 2.5v3.5M15 2.5v3.5M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5" />
+    </template>
+    <template v-else-if="name === 'bulb'">
+      <path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.7.5 1.1 1.2 1.2 2.1h4.6c.1-.9.5-1.6 1.2-2.1A6 6 0 0 0 12 3Z" />
+    </template>
+    <template v-else-if="name === 'bolt'">
+      <polygon points="13 2.5 5 13 11.5 13 10.5 21.5 19 11 12.5 11 13 2.5" />
+    </template>
+    <template v-else-if="name === 'compass'">
+      <circle cx="12" cy="12" r="9" />
+      <polygon points="15.8 8.2 13.4 13.4 8.2 15.8 10.6 10.6 15.8 8.2" />
+    </template>
+    <template v-else-if="name === 'link'">
+      <path d="M10 14a4.2 4.2 0 0 0 6 0l2.5-2.5a4.2 4.2 0 0 0-6-6L11 7" />
+      <path d="M14 10a4.2 4.2 0 0 0-6 0l-2.5 2.5a4.2 4.2 0 0 0 6 6L13 17" />
     </template>
   </svg>
 </template>
