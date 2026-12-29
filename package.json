@@ -1,0 +1,36 @@
+{
+  "name": "moyu-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Moyu Agent 手机连接客户端 (Capacitor + Vue 3)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "type-check": "vue-tsc --noEmit",
+    "cap:sync": "vite build && cap sync",
+    "android:open": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor-mlkit/barcode-scanning": "^7.2.0",
+    "@capacitor/app": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/haptics": "^7.0.0",
+    "@capacitor/keyboard": "^7.0.0",
+    "@capacitor/status-bar": "^7.0.0",
+    "dompurify": "^3.2.4",
+    "jsqr": "^1.4.0",
+    "marked": "^15.0.7",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/cli": "^7.0.0",
+    "@types/dompurify": "^3.2.0",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vue-tsc": "^2.2.0"
+  }
+}

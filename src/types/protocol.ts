@@ -1,0 +1,131 @@
+export type Phase =
+  | 'queued'
+  | 'chatting'
+  | 'chatReady'
+  | 'planning'
+  | 'question'
+  | 'approval'
+  | 'executing'
+  | 'checkpoint'
+  | 'reviewing'
+  | 'acceptance'
+  | 'paused'
+  | 'failed'
+  | 'done'
+  | 'cancelled'
+
+export const phaseLabels: Record<Phase, string> = {
+  queued: '排队中',
+  chatting: '回复中',
+  chatReady: '待对话',
+  planning: '规划中',
+  question: '待澄清',
+  approval: '待审批',
+  executing: '执行中',
+  checkpoint: '待确认',
+  reviewing: '复核中',
+  acceptance: '待验收',
+  paused: '已暂停',
+  failed: '执行失败',
+  done: '已完成',
+  cancelled: '已取消'
+}
+
+export interface MobileOption {
+  id: string
+  name: string
+}
+
+export interface MobileJob {
+  id: string
+  phase: Phase
+  chatRole?: number
+  goal: string
+  created: number
+  space: string
+}
+
+export interface MobileState {
+  spaces: MobileOption[]
+  teams: (MobileOption & { roles: string[] })[]
+  engines: MobileOption[]
+  jobs: MobileJob[]
+}
+
+export interface MobileStep {
+  task: string
+  role: number
+  result?: string
+}
+
+export interface MobileTurn {
+  role: number
+  name: string
+  question?: string
+  answer?: string
+  error?: string
+  request: string
+}
+
+export interface MobileDetail {
+  id: string
+  goal: string
+  phase: Phase
+  version: number
+  stage: 'planning' | 'executing' | 'reviewing'
+  chatRole?: number
+  roles: string[]
+  steps: MobileStep[]
+  pendingChats?: { role: number; text: string }[]
+  output?: string
+  error?: string
+  plan?: string
+  review?: string
+  messages: string[]
+  turns: MobileTurn[]
+}
+
+export interface MobileSend {
+  type: 'send'
+  job: string
+  space: string
+  team: string
+  engine: string
+  task: boolean
+  role: number
+  text: string
+}
+
+export type MobileDecideAction = 'continue' | 'revise' | 'pause' | 'cancel' | 'accept'
+
+export interface MobileDecide {
+  type: 'decide'
+  job: string
+  version: number
+  action: MobileDecideAction
+  note?: string
+}
+
+export interface SavedHost {
+  id: string
+  name: string
+  url: string
+  token: string
+  lastConnected: number
+}
+
+export function isPhaseRunning(phase?: Phase): boolean {
+  return !!phase && ['planning', 'executing', 'reviewing', 'chatting'].includes(phase)
+}
+
+export function isPhaseLocked(phase?: Phase): boolean {
+  return !!phase && ['done', 'cancelled', 'queued'].includes(phase)
+}
+
+export function phaseTone(phase: Phase): 'active' | 'warn' | 'done' | 'idle' {
+  if (['planning', 'executing', 'reviewing', 'chatting'].includes(phase)) return 'active'
+  if (['approval', 'checkpoint', 'acceptance', 'question'].includes(phase)) return 'warn'
+  if (phase === 'done') return 'done'
+  if (phase === 'failed') return 'warn'
+  return 'idle'
+}

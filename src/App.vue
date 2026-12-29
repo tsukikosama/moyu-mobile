@@ -1,0 +1,324 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { hostStore } from '@/services/hostStore'
+import {
+  connectWithHost,
+  decideJob,
+  disconnect,
+  onWsEvent,
+  sendMessage,
+  watchJob,
+  wsClient
+} from '@/services/wsClient'
+import {
+  isPhaseLocked,
+  isPhaseRunning,
+  phaseLabels,
+  type MobileDecideAction
+} from '@/types/protocol'
+import HostManager from '@/components/HostManager.vue'
+import SessionDrawer from '@/components/SessionDrawer.vue'
+import NewSessionPanel from '@/components/NewSessionPanel.vue'
+import ThreadView from '@/components/ThreadView.vue'
+import ActionBar from '@/components/ActionBar.vue'
+import ComposerBar from '@/components/ComposerBar.vue'
+
+const drawerOpen = ref(false)
+const spaceId = ref('')
+const selectedId = ref('')
+const teamId = ref('')
+const roleIndex = ref(0)
+const engineId = ref('')
+const isTask = ref(false)
+const drafts = ref<Record<string, string>>({})
+const toastMsg = ref('')
+const pinned = ref(true)
+const threadRef = ref<HTMLElement>()
+let toastTimer: number | undefined
+
+const state = computed(() => wsClient.appState)
+const detail = computed(() => wsClient.detail)
+const online = computed(() => wsClient.status === 'connected')
+
+const currentJobs = computed(() => state.value?.jobs.filter((j) => j.space === spaceId.value) ?? [])
+const currentJob = computed(() => currentJobs.value.find((j) => j.id === selectedId.value))
+const currentTeam = computed(() => state.value?.teams.find((t) => t.id === teamId.value))
+const currentRoles = computed(() => detail.value?.roles ?? currentTeam.value?.roles ?? [])
+const spaceTitle = computed(() => state.value?.spaces.find((s) => s.id === spaceId.value)?.name ?? 'Agent 工作台')
+
+const draftKey = computed(() => selectedId.value || `${spaceId.value}:${isTask.value ? 'task' : 'chat'}`)
+const messageText = computed({
+  get: () => drafts.value[draftKey.value] ?? '',
+  set: (val: string) => {
+    drafts.value[draftKey.value] = val
+  }
+})
+
+const running = computed(() => isPhaseRunning(currentJob.value?.phase))
+const locked = computed(() => isPhaseLocked(currentJob.value?.phase))
+const lockedLabel = computed(() =>
+  currentJob.value?.phase === 'queued' ? '任务排队中，等待前序任务完成' : '会话已结束'
+)
+
+const placeholder = computed(() => {
+  if (currentJob.value?.phase === 'question') return '输入澄清回复…'
+  if (running.value) return '回复结束后自动发送…'
+  if (isTask.value && !selectedId.value) return '描述任务目标…'
+  return '输入消息…'
+})
+
+const statusText = computed(() => {
+  if (wsClient.status === 'reconnecting') return '正在重连…'
+  if (!online.value) return '未连接'
+  if (currentJob.value) return phaseLabels[currentJob.value.phase]
+  return wsClient.hostName || '已连接'
+})
+
+function showToast(msg: string) {
+  toastMsg.value = msg
+  window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => {
+    toastMsg.value = ''
+  }, 2400)
+}
+
+function scrollToBottom(force = false) {
+  if (!force && !pinned.value) return
+  if (force) pinned.value = true
+  void nextTick(() => {
+    const el = threadRef.value
+    if (el) el.scrollTop = el.scrollHeight
+  })
+}
+
+function onScroll() {
+  const el = threadRef.value
+  if (!el) return
+  pinned.value = el.scrollHeight - el.clientHeight - el.scrollTop < 90
+}
+
+function selectSession(id = '') {
+  if (wsClient.sending) return
+  drawerOpen.value = false
+  selectedId.value = id
+  const found = currentJobs.value.find((j) => j.id === id)
+  roleIndex.value = found?.chatRole ?? 0
+  wsClient.error = ''
+  pinned.value = true
+  watchJob(id)
+  scrollToBottom(true)
+}
+
+function changeSpace(id: string) {
+  spaceId.value = id
+  selectSession('')
+}
+
+function handleSwitchHost() {
+  drawerOpen.value = false
+  selectedId.value = ''
+  disconnect()
+}
+
+function handleSubmit() {
+  const text = messageText.value.trim()
+  if (!text || !online.value) return
+
+  // If task is waiting for clarification, submit as decide(continue, note)
+  if (detail.value && currentJob.value?.phase === 'question') {
+    const ok = decideJob({
+      job: detail.value.id,
+      version: detail.value.version,
+      action: 'continue',
+      note: text
+    })
+    if (ok) messageText.value = ''
+    return
+  }
+
+  const ok = sendMessage({
+    job: selectedId.value,
+    space: spaceId.value,
+    team: teamId.value,
+    engine: engineId.value,
+    task: isTask.value,
+    role: roleIndex.value,
+    text
+  })
+  if (ok) {
+    pinned.value = true
+    scrollToBottom(true)
+  }
+}
+
+function handleDecide(action: MobileDecideAction, note?: string) {
+  if (!detail.value) return
+  decideJob({
+    job: detail.value.id,
+    version: detail.value.version,
+    action,
+    note
+  })
+}
+
+watch(teamId, () => {
+  if (!selectedId.value) roleIndex.value = 0
+})
+
+watch(
+  () => detail.value?.output,
+  () => scrollToBottom()
+)
+
+const offState = onWsEvent('state', (nextState) => {
+  if (!nextState.spaces.some((s) => s.id === spaceId.value)) {
+    spaceId.value = nextState.spaces[0]?.id ?? ''
+  }
+  if (!nextState.teams.some((t) => t.id === teamId.value)) {
+    teamId.value = nextState.teams[0]?.id ?? ''
+  }
+  if (selectedId.value && !nextState.jobs.some((j) => j.id === selectedId.value && j.space === spaceId.value)) {
+    selectSession('')
+  }
+  scrollToBottom()
+})
+
+const offSent = onWsEvent('sent', (id) => {
+  messageText.value = ''
+  if (id && id !== selectedId.value) {
+    selectSession(id)
+  }
+  scrollToBottom(true)
+})
+
+const offDecided = onWsEvent('decided', (_id, action) => {
+  const map: Record<string, string> = {
+    continue: '已提交继续执行',
+    revise: '已提交修改意见',
+    pause: '已暂停当前调用',
+    cancel: '已取消任务',
+    accept: '已验收通过'
+  }
+  showToast(map[action] ?? '操作已执行')
+})
+
+const offError = onWsEvent('error', (text) => {
+  showToast(text)
+})
+
+onMounted(() => {
+  // Auto-connect to last active host if one is saved
+  const last = hostStore.activeHost.value ?? hostStore.hosts[0]
+  if (last) {
+    connectWithHost(last)
+  }
+})
+
+onBeforeUnmount(() => {
+  offState()
+  offSent()
+  offDecided()
+  offError()
+  window.clearTimeout(toastTimer)
+})
+</script>
+
+<template>
+  <div class="app-shell">
+    <!-- Connection & pairing screen -->
+    <HostManager v-if="!state" @toast="showToast" />
+
+    <!-- Connected Workbench -->
+    <template v-else>
+      <header class="topbar">
+        <button type="button" class="icon-btn" aria-label="会话列表" @click="drawerOpen = true">☰</button>
+        <div class="topbar-center">
+          <strong>{{ spaceTitle }}</strong>
+          <span class="topbar-status">
+            <span class="status-dot" :class="{ online }"></span>
+            {{ statusText }}
+          </span>
+        </div>
+        <button
+          type="button"
+          class="icon-btn"
+          aria-label="新建会话"
+          :disabled="wsClient.sending"
+          @click="selectSession('')"
+        >
+          ＋
+        </button>
+      </header>
+
+      <SessionDrawer
+        :open="drawerOpen"
+        :spaces="state.spaces"
+        :space-id="spaceId"
+        :jobs="state.jobs"
+        :selected-id="selectedId"
+        :host-name="wsClient.hostName"
+        :host-url="wsClient.hostUrl"
+        :sending="wsClient.sending"
+        @close="drawerOpen = false"
+        @update:space-id="changeSpace"
+        @select="selectSession"
+        @switch-host="handleSwitchHost"
+      />
+
+      <main ref="threadRef" class="thread-scroll" @scroll="onScroll">
+        <NewSessionPanel
+          v-if="!selectedId"
+          :teams="state.teams"
+          :engines="state.engines"
+          :roles="currentRoles"
+          :task="isTask"
+          :team="teamId"
+          :role="roleIndex"
+          :engine="engineId"
+          :disabled="wsClient.sending"
+          @update:task="isTask = $event"
+          @update:team="teamId = $event"
+          @update:role="roleIndex = $event"
+          @update:engine="engineId = $event"
+        />
+
+        <ThreadView v-else-if="detail" :detail="detail" @toast="showToast" />
+        <p v-else class="empty-hint">正在加载会话详情…</p>
+      </main>
+
+      <button
+        v-if="selectedId && !pinned"
+        type="button"
+        class="scroll-bottom-btn"
+        @click="scrollToBottom(true)"
+      >
+        ↓ 回到底部
+      </button>
+
+      <ActionBar
+        v-if="selectedId && detail"
+        :detail="detail"
+        :online="online"
+        :deciding="wsClient.deciding"
+        @decide="handleDecide"
+      />
+
+      <ComposerBar
+        v-model="messageText"
+        v-model:role="roleIndex"
+        :roles="currentRoles"
+        :show-role-picker="!!(currentJob && currentJob.chatRole == null && currentJob.phase !== 'question')"
+        :disabled="!online || !spaceId || (selectedId ? !detail : !currentRoles.length)"
+        :sending="wsClient.sending"
+        :running="running"
+        :locked="locked"
+        :locked-label="lockedLabel"
+        :placeholder="placeholder"
+        :error="wsClient.error"
+        @submit="handleSubmit"
+      />
+    </template>
+
+    <div v-if="toastMsg" class="toast" role="status">{{ toastMsg }}</div>
+  </div>
+</template>
