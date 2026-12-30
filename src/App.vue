@@ -48,6 +48,7 @@ const pinned = ref(true)
 const threadRef = ref<HTMLElement>()
 const hostManagerRef = ref<InstanceType<typeof HostManager>>()
 const actionBarRef = ref<InstanceType<typeof ActionBar>>()
+const activeModuleRef = ref<{ handleBack?: () => boolean }>()
 let toastTimer: number | undefined
 let backListener: PluginListenerHandle | undefined
 let unmounted = false
@@ -280,6 +281,9 @@ function handleBackButton() {
   }
   if (activeModule.value) {
     lastBackAt = 0
+    if (activeModuleRef.value?.handleBack?.()) {
+      return
+    }
     activeModule.value = null
     return
   }
@@ -357,11 +361,15 @@ onBeforeUnmount(() => {
         </button>
         <div
           class="topbar-center"
-          :style="!online ? 'cursor: pointer' : undefined"
-          @click="!online && reconnectNow()"
+          :style="activeModule.requiresConnection !== false && !online ? 'cursor: pointer' : undefined"
+          @click="activeModule.requiresConnection !== false && !online && reconnectNow()"
         >
           <strong>{{ activeModule.name }}</strong>
-          <span class="topbar-status">
+          <span v-if="activeModule.requiresConnection === false" class="topbar-status">
+            <span class="status-dot online"></span>
+            离线可用
+          </span>
+          <span v-else class="topbar-status">
             <span class="status-dot" :class="{ online }"></span>
             {{ online ? '已连接' : '未连接' }}
           </span>
@@ -369,7 +377,7 @@ onBeforeUnmount(() => {
         <span class="icon-spacer"></span>
       </header>
       <main class="thread-scroll">
-        <component :is="activeModule.component" @toast="showToast" />
+        <component :is="activeModule.component" ref="activeModuleRef" @toast="showToast" />
       </main>
     </template>
 

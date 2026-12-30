@@ -51,6 +51,19 @@ function parseSemver(ver: string): number[] {
     .map((part) => Number.parseInt(part, 10) || 0)
 }
 
+function withCacheBuster(url: string): string {
+  return `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`
+}
+
+function parseVersionAndBuildFromText(text: string): { version?: string; build?: number } {
+  const versionMatch = text.match(/\bv(\d+(?:\.\d+)+)\b/i)
+  const buildMatch = text.match(/Build\s*#(\d+)/i)
+  return {
+    version: versionMatch?.[1],
+    build: buildMatch ? Number.parseInt(buildMatch[1], 10) : undefined
+  }
+}
+
 export function isNewerVersion(
   remoteVersion: string,
   remoteBuild: number,
@@ -73,16 +86,16 @@ async function fetchJson(url: string): Promise<any> {
   if (Capacitor.isNativePlatform()) {
     const res = await CapacitorHttp.get({
       url,
-      headers: { Accept: 'application/json' },
-      connectTimeout: 8000,
-      readTimeout: 8000
+      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+      connectTimeout: 12000,
+      readTimeout: 12000
     })
     if (res.status < 200 || res.status >= 300) {
       throw new Error(`HTTP ${res.status}`)
     }
     return typeof res.data === 'string' ? JSON.parse(res.data) : res.data
   }
-  const res = await fetch(url, { cache: 'no-store' })
+  const res = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' } })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.json()
 }
@@ -90,7 +103,7 @@ async function fetchJson(url: string): Promise<any> {
 async function fetchLatestRelease(): Promise<RemoteReleaseInfo> {
   if (Capacitor.isNativePlatform()) {
     try {
-      const data = await fetchJson(VERSION_JSON_URL)
+      const data = await fetchJson(withCacheBuster(VERSION_JSON_URL))
       if (data && typeof data.version === 'string' && typeof data.apkUrl === 'string') {
         return {
           version: data.version,
@@ -117,7 +130,7 @@ async function fetchLatestRelease(): Promise<RemoteReleaseInfo> {
     : undefined
   if (versionAsset?.browser_download_url && Capacitor.isNativePlatform()) {
     try {
-      const vData = await fetchJson(versionAsset.browser_download_url)
+      const vData = await fetchJson(withCacheBuster(versionAsset.browser_download_url))
       if (vData?.version && vData?.apkUrl) {
         return {
           version: String(vData.version),
@@ -133,9 +146,10 @@ async function fetchLatestRelease(): Promise<RemoteReleaseInfo> {
     }
   }
   const tag = String(gh?.tag_name || CURRENT_VERSION)
+  const parsed = parseVersionAndBuildFromText(`${gh?.name || ''}\n${gh?.body || ''}`)
   return {
-    version: tag === 'latest' ? CURRENT_VERSION : tag.replace(/^v/i, ''),
-    build: 0,
+    version: tag && tag !== 'latest' ? tag.replace(/^v/i, '') : parsed.version || CURRENT_VERSION,
+    build: parsed.build ?? 0,
     apkUrl:
       apkAsset?.browser_download_url ||
       'https://github.com/tsukikosama/moyu-mobile/releases/latest/download/Moyu-Agent.apk',

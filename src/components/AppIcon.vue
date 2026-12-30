@@ -29,6 +29,15 @@ export type IconName =
   | 'bolt'
   | 'compass'
   | 'link'
+  | 'mic'
+  | 'download'
+  | 'share'
+  | 'copy'
+  | 'play'
+  | 'pause'
+  | 'users'
+  | 'sliders'
+  | 'folder'
 
 withDefaults(
   defineProps<{
@@ -169,6 +178,52 @@ withDefaults(
     <template v-else-if="name === 'link'">
       <path d="M10 14a4.2 4.2 0 0 0 6 0l2.5-2.5a4.2 4.2 0 0 0-6-6L11 7" />
       <path d="M14 10a4.2 4.2 0 0 0-6 0l-2.5 2.5a4.2 4.2 0 0 0 6 6L13 17" />
+    </template>
+    <template v-else-if="name === 'mic'">
+      <rect x="9" y="2.5" width="6" height="11" rx="3" />
+      <path d="M5.5 10.5a6.5 6.5 0 0 0 13 0" />
+      <line x1="12" y1="17" x2="12" y2="21.5" />
+      <line x1="8.5" y1="21.5" x2="15.5" y2="21.5" />
+    </template>
+    <template v-else-if="name === 'download'">
+      <path d="M12 3v12" />
+      <polyline points="7 10 12 15 17 10" />
+      <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+    </template>
+    <template v-else-if="name === 'share'">
+      <circle cx="18" cy="5" r="2.6" />
+      <circle cx="6" cy="12" r="2.6" />
+      <circle cx="18" cy="19" r="2.6" />
+      <line x1="8.3" y1="13.3" x2="15.7" y2="17.7" />
+      <line x1="15.7" y1="6.3" x2="8.3" y2="10.7" />
+    </template>
+    <template v-else-if="name === 'copy'">
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </template>
+    <template v-else-if="name === 'play'">
+      <polygon points="7 4.5 19 12 7 19.5 7 4.5" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'pause'">
+      <rect x="6.5" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none" />
+      <rect x="13.5" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'users'">
+      <circle cx="9" cy="8" r="3.2" />
+      <path d="M3 19c0-2.8 2.7-4.8 6-4.8s6 2 6 4.8" />
+      <path d="M16.2 5.2a3 3 0 0 1 0 5.6" />
+      <path d="M18.2 14.5c1.8.6 3 2.1 3 4.5" />
+    </template>
+    <template v-else-if="name === 'sliders'">
+      <line x1="4" y1="7" x2="20" y2="7" />
+      <line x1="4" y1="12" x2="20" y2="12" />
+      <line x1="4" y1="17" x2="20" y2="17" />
+      <circle cx="9" cy="7" r="2" fill="var(--surface)" />
+      <circle cx="15" cy="12" r="2" fill="var(--surface)" />
+      <circle cx="10" cy="17" r="2" fill="var(--surface)" />
+    </template>
+    <template v-else-if="name === 'folder'">
+      <path d="M3 6.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11Z" />
     </template>
   </svg>
 </template>

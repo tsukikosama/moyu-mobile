@@ -1,5 +1,6 @@
 import type { Component } from 'vue'
 import type { IconName } from '@/components/AppIcon.vue'
+import MeetingNotes from './MeetingNotes.vue'
 
 export type ModuleCategory = 'ai' | 'productivity' | 'system' | 'fun'
 
@@ -44,6 +45,17 @@ export const mobileModules: MobileModule[] = [
     requiresCapability: 'agent-workbench',
     requiresConnection: true,
     tab: 'workbench'
+  },
+  {
+    id: 'meeting-notes',
+    name: '语音识别',
+    description: '手机本地离线录音转文字、实时字幕与多人声纹分离',
+    category: 'ai',
+    icon: 'mic',
+    status: 'ready',
+    badge: '离线可用',
+    requiresConnection: false,
+    component: MeetingNotes
   },
   {
     id: 'idea-vault',

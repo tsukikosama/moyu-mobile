@@ -3,4 +3,5 @@
     <external-path name="my_images" path="." />
     <cache-path name="my_cache_images" path="." />
     <external-files-path name="apk_downloads" path="Download/" />
+    <files-path name="meeting_exports" path="meeting-exports/" />
 </paths>

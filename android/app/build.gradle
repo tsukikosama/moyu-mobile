@@ -1,4 +1,5 @@
 apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
 
 def keystoreProperties = new Properties()
 def keystorePropertiesFile = rootProject.file('keystore.properties')
@@ -43,13 +44,19 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode((project.findProperty('APP_VERSION_CODE') ?: '1').toString().toInteger())
-        versionName((project.findProperty('APP_VERSION_NAME') ?: '1.0.3').toString())
+        versionName((project.findProperty('APP_VERSION_NAME') ?: '1.0.4').toString())
+        ndk {
+            abiFilters "arm64-v8a", "armeabi-v7a"
+        }
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
+    }
+    kotlinOptions {
+        jvmTarget = '21'
     }
     signingConfigs {
         release {
@@ -80,6 +87,7 @@ repositories {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation files('libs/sherpa-onnx-2.0.4.aar')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
@@ -91,6 +99,54 @@ dependencies {
 }
 
 apply from: 'capacitor.build.gradle'
+
+def sherpaAarVersion = '2.0.4'
+def sherpaAarFile = file("libs/sherpa-onnx-${sherpaAarVersion}.aar")
+def sherpaAarUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${sherpaAarVersion}/sherpa-onnx-${sherpaAarVersion}.aar"
+
+tasks.register('downloadSherpaOnnxAar') {
+    doLast {
+        if (sherpaAarFile.exists() && sherpaAarFile.length() > 10 * 1024 * 1024) {
+            return
+        }
+        sherpaAarFile.parentFile.mkdirs()
+        def tmpFile = file("libs/sherpa-onnx-${sherpaAarVersion}.aar.part")
+        println "Downloading ${sherpaAarUrl} -> ${sherpaAarFile}"
+        def conn = (java.net.HttpURLConnection) new java.net.URL(sherpaAarUrl).openConnection()
+        conn.setInstanceFollowRedirects(false)
+        conn.setConnectTimeout(30000)
+        conn.setReadTimeout(120000)
+        conn.setRequestProperty('User-Agent', 'MoyuMobileGradle/1.0')
+        int redirects = 0
+        while (conn.responseCode in [301, 302, 303, 307, 308] && redirects < 6) {
+            def location = conn.getHeaderField('Location')
+            def nextUrl = new java.net.URL(conn.getURL(), location)
+            conn.disconnect()
+            conn = (java.net.HttpURLConnection) nextUrl.openConnection()
+            conn.setInstanceFollowRedirects(false)
+            conn.setConnectTimeout(30000)
+            conn.setReadTimeout(120000)
+            conn.setRequestProperty('User-Agent', 'MoyuMobileGradle/1.0')
+            redirects++
+        }
+        if (conn.responseCode < 200 || conn.responseCode >= 300) {
+            conn.disconnect()
+            throw new GradleException("Failed to download sherpa-onnx AAR: HTTP ${conn.responseCode}")
+        }
+        conn.inputStream.withCloseable { input ->
+            tmpFile.withOutputStream { output -> output << input }
+        }
+        conn.disconnect()
+        if (!tmpFile.renameTo(sherpaAarFile)) {
+            sherpaAarFile.bytes = tmpFile.bytes
+            tmpFile.delete()
+        }
+    }
+}
+
+tasks.named('preBuild').configure {
+    dependsOn(tasks.named('downloadSherpaOnnxAar'))
+}
 
 try {
     def servicesJSON = file('google-services.json')

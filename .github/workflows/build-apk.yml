@@ -95,6 +95,20 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Cache sherpa-onnx Android AAR
+        uses: actions/cache@v4
+        with:
+          path: android/app/libs/sherpa-onnx-2.0.4.aar
+          key: sherpa-onnx-aar-2.0.4
+
+      - name: Download sherpa-onnx Android AAR
+        run: |
+          if [ ! -f android/app/libs/sherpa-onnx-2.0.4.aar ] || [ $(stat -c%s android/app/libs/sherpa-onnx-2.0.4.aar) -lt 10485760 ]; then
+            mkdir -p android/app/libs
+            curl -fSL --retry 3 "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar" -o android/app/libs/sherpa-onnx-2.0.4.aar
+          fi
+          ls -lh android/app/libs/sherpa-onnx-2.0.4.aar
+
       - name: Build Android APK
         working-directory: android
         env:
@@ -150,7 +164,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: Moyu Agent v${{ steps.meta.outputs.version }} (Build #${{ steps.meta.outputs.build }})
+          name: "Moyu Agent v${{ steps.meta.outputs.version }} (Build #${{ steps.meta.outputs.build }})"
           body: |
             Direct Android APK download for **Moyu Agent v${{ steps.meta.outputs.version }} (Build #${{ steps.meta.outputs.build }})**.
 

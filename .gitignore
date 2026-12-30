@@ -11,3 +11,5 @@ android/app/src/main/assets/public
 *.keystore
 *.jks
 android/keystore.properties
+android/app/libs/*.aar
+android/app/libs/*.part
