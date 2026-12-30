@@ -186,11 +186,13 @@ class MeetingAudioEngine(private val context: Context) {
         if (samples.size < (SAMPLE_RATE * 0.15).toInt()) return ""
         synchronized(recognizerLock) {
             val stream = rec.createStream()
-            stream.use {
-                it.acceptWaveform(samples, SAMPLE_RATE)
-                rec.decode(it)
-                val result = rec.getResult(it)
+            try {
+                stream.acceptWaveform(samples, SAMPLE_RATE)
+                rec.decode(stream)
+                val result = rec.getResult(stream)
                 return stripSenseVoiceTags(result.text)
+            } finally {
+                stream.release()
             }
         }
     }
@@ -877,8 +879,8 @@ class MeetingAudioEngine(private val context: Context) {
                 }
             }
 
-            wavOut.flush()
-            wavOut.close()
+            wavOut?.flush()
+            wavOut?.close()
             wavOut = null
             patchWavHeader(outWav, totalOutSamples * 2L)
 
