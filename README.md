@@ -48,6 +48,19 @@ pnpm dev
 
 - 直链下载：https://github.com/tsukikosama/moyu-mobile/releases/latest/download/Moyu-Agent.apk
 
+#### 配置固定签名（支持覆盖安装）
+
+在 GitHub 仓库的 `Settings → Secrets and variables → Actions` 中配置以下 4 个 Secrets 后，CI 会自动改用固定签名构建 Release APK，后续版本可直接覆盖安装并保留本地数据：
+
+- `ANDROID_KEYSTORE_BASE64`：keystore 文件的 Base64 内容
+- `ANDROID_KEYSTORE_PASSWORD`：keystore 密码
+- `ANDROID_KEY_ALIAS`：密钥别名（alias）
+- `ANDROID_KEY_PASSWORD`：密钥密码
+
+> 若 4 个 Secrets 均未配置，CI 会回退为 `assembleDebug` 并在日志中发出警告（不同构建间签名不一致，无法覆盖安装）；若只配置了部分 Secrets，CI 会直接报错终止。
+
+本地如需打带固定签名的 Release 包，可在 `android/keystore.properties`（已被 `.gitignore` 忽略）中填写 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。
+
 ### 方式二：本地使用 Android Studio 构建
 
 ```bash

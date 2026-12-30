@@ -10,3 +10,4 @@ android/captures
 android/app/src/main/assets/public
 *.keystore
 *.jks
+android/keystore.properties

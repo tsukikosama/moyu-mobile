@@ -1,5 +1,40 @@
 apply plugin: 'com.android.application'
 
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('keystore.properties')
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withInputStream { stream ->
+        keystoreProperties.load(stream)
+    }
+}
+
+def resolveSigningValue = { String propName, String envName, String fileKey ->
+    def propVal = project.findProperty(propName)
+    if (propVal != null && !propVal.toString().isEmpty()) {
+        return propVal.toString()
+    }
+    def envVal = System.getenv(envName)
+    if (envVal != null && !envVal.isEmpty()) {
+        return envVal
+    }
+    def fileVal = keystoreProperties.getProperty(fileKey)
+    if (fileVal != null && !fileVal.isEmpty()) {
+        return fileVal
+    }
+    return null
+}
+
+def releaseStoreFilePath = resolveSigningValue('ANDROID_KEYSTORE_PATH', 'ANDROID_KEYSTORE_PATH', 'storeFile')?.trim()
+def releaseStorePassword = resolveSigningValue('ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEYSTORE_PASSWORD', 'storePassword')
+def releaseKeyAlias = resolveSigningValue('ANDROID_KEY_ALIAS', 'ANDROID_KEY_ALIAS', 'keyAlias')?.trim()
+def releaseKeyPassword = resolveSigningValue('ANDROID_KEY_PASSWORD', 'ANDROID_KEY_PASSWORD', 'keyPassword')
+def releaseKeystoreFile = releaseStoreFilePath ? rootProject.file(releaseStoreFilePath) : null
+def hasReleaseSigning = releaseKeystoreFile != null
+        && releaseKeystoreFile.exists()
+        && releaseStorePassword != null && !releaseStorePassword.isEmpty()
+        && releaseKeyAlias != null && !releaseKeyAlias.isEmpty()
+        && releaseKeyPassword != null && !releaseKeyPassword.isEmpty()
+
 android {
     namespace "com.moyu.agent"
     compileSdk rootProject.ext.compileSdkVersion
@@ -16,10 +51,23 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile releaseKeystoreFile
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 }
