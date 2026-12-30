@@ -38,6 +38,10 @@ export type IconName =
   | 'users'
   | 'sliders'
   | 'folder'
+  | 'languages'
+  | 'waveform'
+  | 'locate'
+  | 'type'
 
 withDefaults(
   defineProps<{
@@ -224,6 +228,35 @@ withDefaults(
     </template>
     <template v-else-if="name === 'folder'">
       <path d="M3 6.5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-11Z" />
+    </template>
+    <template v-else-if="name === 'languages'">
+      <path d="m5 8 6 6" />
+      <path d="m4 14 6-6 2-3" />
+      <path d="M2 5h12" />
+      <path d="M7 2h1" />
+      <path d="m22 22-5-10-5 10" />
+      <path d="M14 18h6" />
+    </template>
+    <template v-else-if="name === 'waveform'">
+      <path d="M3 12h1" />
+      <path d="M7 8v8" />
+      <path d="M11 4v16" />
+      <path d="M15 7v10" />
+      <path d="M19 10v4" />
+      <path d="M21 12h1" />
+    </template>
+    <template v-else-if="name === 'locate'">
+      <circle cx="12" cy="12" r="6" />
+      <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+      <line x1="12" y1="2" x2="12" y2="5" />
+      <line x1="12" y1="19" x2="12" y2="22" />
+      <line x1="2" y1="12" x2="5" y2="12" />
+      <line x1="19" y1="12" x2="22" y2="12" />
+    </template>
+    <template v-else-if="name === 'type'">
+      <polyline points="4 7 4 4 20 4 20 7" />
+      <line x1="9" y1="20" x2="15" y2="20" />
+      <line x1="12" y1="4" x2="12" y2="20" />
     </template>
   </svg>
 </template>

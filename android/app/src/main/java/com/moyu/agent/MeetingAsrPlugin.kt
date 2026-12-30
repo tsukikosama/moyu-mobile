@@ -17,7 +17,12 @@ import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.concurrent.Executors
 
 @CapacitorPlugin(
@@ -29,6 +34,10 @@ import java.util.concurrent.Executors
 class MeetingAsrPlugin : Plugin() {
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val workExecutor = Executors.newSingleThreadExecutor()
+    private val translateExecutor = Executors.newFixedThreadPool(2)
+
+    @Volatile
+    private var preferredTranslateProvider = 0
 
     private lateinit var modelManager: MeetingModelManager
     private lateinit var engine: MeetingAudioEngine
@@ -122,6 +131,7 @@ class MeetingAsrPlugin : Plugin() {
     @PluginMethod
     fun startRecording(call: PluginCall) {
         val meetingId = call.getString("meetingId", "")?.trim() ?: ""
+        val language = call.getString("language", "auto") ?: "auto"
         if (meetingId.isEmpty()) {
             call.reject("缺少 meetingId")
             return
@@ -142,6 +152,7 @@ class MeetingAsrPlugin : Plugin() {
                 engine.startRecording(
                     meetingId = meetingId,
                     paths = paths,
+                    language = language,
                     onMeter = { level, durationSec ->
                         val payload = JSObject()
                         payload.put("meetingId", meetingId)
@@ -149,13 +160,14 @@ class MeetingAsrPlugin : Plugin() {
                         payload.put("durationSec", durationSec)
                         notifyListeners("recordingMeter", payload)
                     },
-                    onLiveCaption = { id, start, end, text, isFinal ->
+                    onLiveCaption = { id, start, end, text, lang, isFinal ->
                         val payload = JSObject()
                         payload.put("meetingId", meetingId)
                         payload.put("id", id)
                         payload.put("start", start)
                         payload.put("end", end)
                         payload.put("text", text)
+                        payload.put("lang", lang)
                         payload.put("isFinal", isFinal)
                         notifyListeners("liveCaption", payload)
                     },
@@ -179,6 +191,7 @@ class MeetingAsrPlugin : Plugin() {
         val meetingId = call.getString("meetingId", "")?.trim() ?: ""
         val enableDiarization = call.getBoolean("enableDiarization", false) ?: false
         val numSpeakers = call.getInt("numSpeakers")
+        val language = call.getString("language", "auto") ?: "auto"
 
         if (meetingId.isEmpty()) {
             call.reject("缺少 meetingId")
@@ -196,7 +209,7 @@ class MeetingAsrPlugin : Plugin() {
                     res.put("durationSec", stopped.durationSec)
                     res.put("audioPath", stopped.wavFile.absolutePath)
                     call.resolve(res)
-                    runProcessingTask(meetingId, stopped.wavFile, true, numSpeakers)
+                    runProcessingTask(meetingId, stopped.wavFile, true, numSpeakers, language)
                     return@execute
                 }
 
@@ -206,7 +219,7 @@ class MeetingAsrPlugin : Plugin() {
                     res.put("durationSec", stopped.durationSec)
                     res.put("audioPath", stopped.wavFile.absolutePath)
                     call.resolve(res)
-                    runProcessingTask(meetingId, stopped.wavFile, false, numSpeakers)
+                    runProcessingTask(meetingId, stopped.wavFile, false, numSpeakers, language)
                     return@execute
                 }
 
@@ -295,6 +308,7 @@ class MeetingAsrPlugin : Plugin() {
         val meetingId = call.getString("meetingId", "")?.trim() ?: ""
         val enableDiarization = call.getBoolean("enableDiarization", false) ?: false
         val numSpeakers = call.getInt("numSpeakers")
+        val language = call.getString("language", "auto") ?: "auto"
         val fileName = resolveDisplayName(uri) ?: "导入音频"
 
         val res = JSObject()
@@ -307,7 +321,7 @@ class MeetingAsrPlugin : Plugin() {
             try {
                 emitJobProgress(meetingId, "loading", 2, "正在解码音频文件...")
                 val decoded = engine.decodeUriToWav16kMono(uri, meetingId)
-                runProcessingTask(meetingId, decoded.wavFile, enableDiarization, numSpeakers)
+                runProcessingTask(meetingId, decoded.wavFile, enableDiarization, numSpeakers, language)
             } catch (e: Exception) {
                 setKeepScreenOn(false)
                 emitProcessError(meetingId, e.message ?: "音频导入或解码失败")
@@ -320,6 +334,7 @@ class MeetingAsrPlugin : Plugin() {
         val meetingId = call.getString("meetingId", "")?.trim() ?: ""
         val enableDiarization = call.getBoolean("enableDiarization", false) ?: false
         val numSpeakers = call.getInt("numSpeakers")
+        val language = call.getString("language", "auto") ?: "auto"
 
         if (meetingId.isEmpty()) {
             call.reject("缺少 meetingId")
@@ -345,7 +360,49 @@ class MeetingAsrPlugin : Plugin() {
 
         workExecutor.execute {
             setKeepScreenOn(true)
-            runProcessingTask(meetingId, wavFile, enableDiarization, numSpeakers)
+            runProcessingTask(meetingId, wavFile, enableDiarization, numSpeakers, language)
+        }
+    }
+
+    @PluginMethod
+    fun translateText(call: PluginCall) {
+        val text = call.getString("text", "")?.trim() ?: ""
+        val sourceLang = call.getString("sourceLang", "auto")?.trim()?.lowercase() ?: "auto"
+        val targetLang = call.getString("targetLang", "zh")?.trim()?.lowercase() ?: "zh"
+
+        if (text.isEmpty()) {
+            val res = JSObject()
+            res.put("translatedText", "")
+            res.put("provider", "none")
+            call.resolve(res)
+            return
+        }
+
+        translateExecutor.execute {
+            val providers = listOf("youdao", "google", "mymemory")
+            val startIdx = preferredTranslateProvider.coerceIn(0, providers.lastIndex)
+            for (offset in providers.indices) {
+                val idx = (startIdx + offset) % providers.size
+                val provider = providers[idx]
+                try {
+                    val translated = when (provider) {
+                        "youdao" -> translateViaYoudao(text, sourceLang, targetLang)
+                        "google" -> translateViaGoogle(text, sourceLang, targetLang)
+                        else -> translateViaMyMemory(text, sourceLang, targetLang)
+                    }
+                    if (!translated.isNullOrBlank()) {
+                        preferredTranslateProvider = idx
+                        val res = JSObject()
+                        res.put("translatedText", translated.trim())
+                        res.put("provider", provider)
+                        call.resolve(res)
+                        return@execute
+                    }
+                } catch (_: Exception) {
+                    // fallback to next provider
+                }
+            }
+            call.reject("翻译服务暂不可用（请检查网络）")
         }
     }
 
@@ -404,6 +461,7 @@ class MeetingAsrPlugin : Plugin() {
         engine.releaseAll()
         downloadExecutor.shutdownNow()
         workExecutor.shutdownNow()
+        translateExecutor.shutdownNow()
         super.handleOnDestroy()
     }
 
@@ -411,7 +469,8 @@ class MeetingAsrPlugin : Plugin() {
         meetingId: String,
         wavFile: File,
         enableDiarization: Boolean,
-        numSpeakers: Int?
+        numSpeakers: Int?,
+        language: String = "auto"
     ) {
         try {
             val paths = modelManager.resolvePaths()
@@ -421,6 +480,7 @@ class MeetingAsrPlugin : Plugin() {
                 paths = paths,
                 enableDiarization = enableDiarization,
                 numSpeakers = numSpeakers,
+                language = language,
                 onProgress = { stage, percent, message ->
                     emitJobProgress(meetingId, stage, percent, message)
                 }
@@ -453,9 +513,138 @@ class MeetingAsrPlugin : Plugin() {
             obj.put("end", seg.end)
             obj.put("speakerId", seg.speakerId)
             obj.put("text", seg.text)
+            obj.put("lang", seg.lang)
             arr.put(obj)
         }
         return arr
+    }
+
+    private fun httpGetText(urlStr: String): String {
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 3500
+        conn.readTimeout = 5000
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 MoyuMobile/1.0")
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code")
+            }
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun inferTextLang(text: String): String {
+        var hasKana = false
+        var hasHangul = false
+        var hasHan = false
+        for (ch in text) {
+            when (ch.code) {
+                in 0x3040..0x30FF -> hasKana = true
+                in 0xAC00..0xD7AF, in 0x1100..0x11FF -> hasHangul = true
+                in 0x4E00..0x9FFF -> hasHan = true
+            }
+        }
+        return when {
+            hasKana -> "ja"
+            hasHangul -> "ko"
+            hasHan -> "zh-CN"
+            else -> "en"
+        }
+    }
+
+    private fun mapYoudaoPair(sourceLang: String, targetLang: String): String? {
+        val src = if (sourceLang == "yue") "zh" else sourceLang
+        val tgt = if (targetLang == "yue") "zh" else targetLang
+        if (tgt == "zh") {
+            return when (src) {
+                "en" -> "EN2ZH_CN"
+                "ja" -> "JA2ZH_CN"
+                "ko" -> "KR2ZH_CN"
+                "auto" -> "AUTO"
+                else -> null
+            }
+        }
+        if (src == "zh" || src == "auto") {
+            return when (tgt) {
+                "en" -> "ZH_CN2EN"
+                "ja" -> "ZH_CN2JA"
+                "ko" -> "ZH_CN2KR"
+                else -> null
+            }
+        }
+        return null
+    }
+
+    private fun translateViaYoudao(text: String, sourceLang: String, targetLang: String): String? {
+        val pair = mapYoudaoPair(sourceLang, targetLang) ?: return null
+        val encoded = URLEncoder.encode(text, "UTF-8")
+        val url = "https://fanyi.youdao.com/translate?doctype=json&type=$pair&i=$encoded"
+        val body = httpGetText(url)
+        val root = JSONObject(body)
+        if (root.optInt("errorCode", -1) != 0) return null
+        val lines = root.optJSONArray("translateResult") ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until lines.length()) {
+            val row = lines.optJSONArray(i) ?: continue
+            if (i > 0 && sb.isNotEmpty()) sb.append('\n')
+            for (j in 0 until row.length()) {
+                val seg = row.optJSONObject(j) ?: continue
+                sb.append(seg.optString("tgt", ""))
+            }
+        }
+        val out = sb.toString().trim()
+        return out.ifEmpty { null }
+    }
+
+    private fun translateViaGoogle(text: String, sourceLang: String, targetLang: String): String? {
+        val sl = when (sourceLang) {
+            "zh", "yue" -> "zh-CN"
+            "en", "ja", "ko" -> sourceLang
+            else -> "auto"
+        }
+        val tl = when (targetLang) {
+            "zh" -> "zh-CN"
+            else -> targetLang
+        }
+        val encoded = URLEncoder.encode(text, "UTF-8")
+        val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$encoded"
+        val body = httpGetText(url)
+        val root = JSONArray(body)
+        val items = root.optJSONArray(0) ?: return null
+        val sb = StringBuilder()
+        for (i in 0 until items.length()) {
+            val entry = items.optJSONArray(i) ?: continue
+            sb.append(entry.optString(0, ""))
+        }
+        val out = sb.toString().trim()
+        return out.ifEmpty { null }
+    }
+
+    private fun translateViaMyMemory(text: String, sourceLang: String, targetLang: String): String? {
+        val sl = when (sourceLang) {
+            "zh", "yue" -> "zh-CN"
+            "en", "ja", "ko" -> sourceLang
+            else -> inferTextLang(text)
+        }
+        val tl = when (targetLang) {
+            "zh" -> "zh-CN"
+            else -> targetLang
+        }
+        if (sl == tl) return null
+        val encoded = URLEncoder.encode(text, "UTF-8")
+        val pair = URLEncoder.encode("$sl|$tl", "UTF-8")
+        val url = "https://api.mymemory.translated.net/get?q=$encoded&langpair=$pair"
+        val body = httpGetText(url)
+        val root = JSONObject(body)
+        val responseData = root.optJSONObject("responseData") ?: return null
+        val translated = responseData.optString("translatedText", "").trim()
+        if (translated.isEmpty() || translated.contains("MYMEMORY WARNING", ignoreCase = true)) {
+            return null
+        }
+        return translated
     }
 
     private fun emitJobProgress(meetingId: String, stage: String, percent: Int, message: String) {

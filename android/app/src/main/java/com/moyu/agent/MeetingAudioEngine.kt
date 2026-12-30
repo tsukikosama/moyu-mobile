@@ -47,7 +47,13 @@ data class NativeSegment(
     val start: Double,
     val end: Double,
     val speakerId: String,
-    val text: String
+    val text: String,
+    val lang: String = ""
+)
+
+private data class DecodedText(
+    val text: String,
+    val lang: String
 )
 
 data class RecordingStopResult(
@@ -78,10 +84,13 @@ class MeetingAudioEngine(private val context: Context) {
     companion object {
         const val SAMPLE_RATE = 16000
         private const val VAD_WINDOW_SIZE = 512
-        private const val MAX_PREVIEW_SAMPLES = SAMPLE_RATE * 16
+        private const val MAX_PREVIEW_SAMPLES = SAMPLE_RATE * 10
+        private const val PRE_ROLL_WINDOWS = 8
+        private val LANG_TAG_REGEX = Regex("<\\|(zh|en|ja|ko|yue)\\|>")
         private val TAG_REGEX = Regex("<\\|[^|]+\\|>")
         private val WS_REGEX = Regex("\\s+")
         private val POISON_PILL = ShortArray(0)
+        private val ALLOWED_LANGS = setOf("auto", "zh", "en", "ja", "ko", "yue")
     }
 
     private val audioDir = File(context.filesDir, "meeting-audio")
@@ -125,9 +134,15 @@ class MeetingAudioEngine(private val context: Context) {
         return raw.replace(TAG_REGEX, "").replace(WS_REGEX, " ").trim()
     }
 
-    private fun ensureRecognizer(paths: ResolvedModelPaths): OfflineRecognizer {
+    private fun normalizeLanguage(raw: String?): String {
+        val cleaned = raw?.trim()?.lowercase() ?: "auto"
+        return if (ALLOWED_LANGS.contains(cleaned)) cleaned else "auto"
+    }
+
+    private fun ensureRecognizer(paths: ResolvedModelPaths, language: String = "auto"): OfflineRecognizer {
+        val lang = normalizeLanguage(language)
         synchronized(recognizerLock) {
-            val key = "${paths.senseVoiceModel}|${paths.senseVoiceTokens}"
+            val key = "${paths.senseVoiceModel}|${paths.senseVoiceTokens}|$lang"
             val existing = recognizer
             if (existing != null && recognizerKey == key) {
                 return existing
@@ -138,7 +153,7 @@ class MeetingAudioEngine(private val context: Context) {
                 modelConfig = OfflineModelConfig(
                     senseVoice = OfflineSenseVoiceModelConfig(
                         model = paths.senseVoiceModel,
-                        language = "auto",
+                        language = lang,
                         useInverseTextNormalization = true
                     ),
                     tokens = paths.senseVoiceTokens,
@@ -165,11 +180,11 @@ class MeetingAudioEngine(private val context: Context) {
         val config = VadModelConfig(
             sileroVadModelConfig = SileroVadModelConfig(
                 model = sileroVadPath,
-                threshold = 0.5f,
-                minSilenceDuration = 0.5f,
-                minSpeechDuration = 0.25f,
+                threshold = 0.35f,
+                minSilenceDuration = 0.35f,
+                minSpeechDuration = 0.15f,
                 windowSize = VAD_WINDOW_SIZE,
-                maxSpeechDuration = 20f
+                maxSpeechDuration = 12f
             ),
             sampleRate = SAMPLE_RATE,
             numThreads = 1,
@@ -182,15 +197,17 @@ class MeetingAudioEngine(private val context: Context) {
         return created
     }
 
-    private fun decodeSamples(rec: OfflineRecognizer, samples: FloatArray): String {
-        if (samples.size < (SAMPLE_RATE * 0.15).toInt()) return ""
+    private fun decodeSamples(rec: OfflineRecognizer, samples: FloatArray): DecodedText {
+        if (samples.size < (SAMPLE_RATE * 0.15).toInt()) return DecodedText("", "")
         synchronized(recognizerLock) {
             val stream = rec.createStream()
             try {
                 stream.acceptWaveform(samples, SAMPLE_RATE)
                 rec.decode(stream)
                 val result = rec.getResult(stream)
-                return stripSenseVoiceTags(result.text)
+                val raw = result.text
+                val lang = LANG_TAG_REGEX.find(raw)?.groupValues?.getOrNull(1) ?: ""
+                return DecodedText(stripSenseVoiceTags(raw), lang)
             } finally {
                 stream.release()
             }
@@ -204,7 +221,7 @@ class MeetingAudioEngine(private val context: Context) {
             AudioFormat.ENCODING_PCM_16BIT
         )
         val bufferSize = max(if (minBuf > 0) minBuf * 2 else 6400, 6400)
-        val sources = listOf(MediaRecorder.AudioSource.VOICE_RECOGNITION, MediaRecorder.AudioSource.MIC)
+        val sources = listOf(MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.VOICE_RECOGNITION)
         for (source in sources) {
             try {
                 @SuppressLint("MissingPermission")
@@ -231,15 +248,16 @@ class MeetingAudioEngine(private val context: Context) {
     fun startRecording(
         meetingId: String,
         paths: ResolvedModelPaths,
+        language: String = "auto",
         onMeter: (level: Double, durationSec: Double) -> Unit,
-        onLiveCaption: (id: String, start: Double, end: Double, text: String, isFinal: Boolean) -> Unit,
+        onLiveCaption: (id: String, start: Double, end: Double, text: String, lang: String, isFinal: Boolean) -> Unit,
         onError: (message: String) -> Unit
     ) {
         if (recordingFlag.get()) {
             throw IllegalStateException("当前正在录音中")
         }
 
-        val rec = ensureRecognizer(paths)
+        val rec = ensureRecognizer(paths, language)
         val vad = ensureLiveVad(paths.sileroVad)
         val recorder = createAudioRecord()
         val wavFile = wavFileFor(meetingId)
@@ -302,10 +320,10 @@ class MeetingAudioEngine(private val context: Context) {
                         }
 
                         val now = System.currentTimeMillis()
-                        if (now - lastMeterAt >= 120L) {
+                        if (now - lastMeterAt >= 90L) {
                             lastMeterAt = now
                             val rms = sqrt(sumSq / count)
-                            val level = min(1.0, rms * 3.8)
+                            val level = min(1.0, rms * 4.5)
                             onMeter(level, total.toDouble() / SAMPLE_RATE)
                         }
                     } else if (count < 0) {
@@ -334,26 +352,33 @@ class MeetingAudioEngine(private val context: Context) {
             val pending = FloatArray(VAD_WINDOW_SIZE)
             var pendingLen = 0
             var totalFedSamples = 0L
+            val preRoll = ArrayDeque<FloatArray>(PRE_ROLL_WINDOWS)
             var speakingBuffer = FloatArray(0)
             var speakingStartSample = 0L
+            var silenceWindows = 0
             var wasSpeaking = false
             var lastPreviewAt = 0L
             var partialId = ""
             var seq = 0
+
+            fun resetSpeakingState() {
+                partialId = ""
+                speakingBuffer = FloatArray(0)
+                silenceWindows = 0
+                wasSpeaking = false
+            }
 
             fun drainVad() {
                 while (!vad.empty()) {
                     val seg = vad.front()
                     vad.pop()
                     if (cancelLiveFlag.get()) continue
-                    val text = decodeSamples(rec, seg.samples)
-                    if (text.isEmpty()) continue
+                    val decoded = decodeSamples(rec, seg.samples)
+                    if (decoded.text.isEmpty()) continue
                     val start = seg.start.toDouble() / SAMPLE_RATE
                     val end = (seg.start + seg.samples.size).toDouble() / SAMPLE_RATE
                     val id = if (partialId.isNotEmpty()) partialId else "live-${++seq}"
-                    partialId = ""
-                    speakingBuffer = FloatArray(0)
-                    wasSpeaking = false
+                    resetSpeakingState()
                     synchronized(liveFinalSegments) {
                         liveFinalSegments.add(
                             NativeSegment(
@@ -361,60 +386,116 @@ class MeetingAudioEngine(private val context: Context) {
                                 start = round2(start),
                                 end = round2(end),
                                 speakerId = "0",
-                                text = text
+                                text = decoded.text,
+                                lang = decoded.lang
                             )
                         )
                     }
-                    onLiveCaption(id, round2(start), round2(end), text, true)
+                    onLiveCaption(id, round2(start), round2(end), decoded.text, decoded.lang, true)
+                }
+            }
+
+            fun processChunk(chunk: ShortArray) {
+                for (s in chunk) {
+                    pending[pendingLen++] = s / 32768f
+                    if (pendingLen == VAD_WINDOW_SIZE) {
+                        val window = pending.copyOf()
+                        val windowStart = totalFedSamples
+                        totalFedSamples += VAD_WINDOW_SIZE
+                        pendingLen = 0
+
+                        vad.acceptWaveform(window)
+                        val detected = vad.isSpeechDetected()
+                        if (detected) {
+                            if (!wasSpeaking) {
+                                wasSpeaking = true
+                                val preRollSamples = preRoll.size * VAD_WINDOW_SIZE
+                                speakingStartSample = max(0L, windowStart - preRollSamples.toLong())
+                                speakingBuffer = FloatArray(0)
+                                for (prev in preRoll) {
+                                    speakingBuffer = appendFloatWithCap(speakingBuffer, prev, MAX_PREVIEW_SAMPLES)
+                                }
+                                preRoll.clear()
+                                partialId = "live-${++seq}"
+                            }
+                            silenceWindows = 0
+                            speakingBuffer = appendFloatWithCap(speakingBuffer, window, MAX_PREVIEW_SAMPLES)
+                        } else if (wasSpeaking) {
+                            silenceWindows++
+                            speakingBuffer = appendFloatWithCap(speakingBuffer, window, MAX_PREVIEW_SAMPLES)
+                        } else {
+                            if (preRoll.size >= PRE_ROLL_WINDOWS) {
+                                preRoll.removeFirst()
+                            }
+                            preRoll.addLast(window)
+                        }
+                        drainVad()
+
+                        // Safety flush if speaker paused > ~1.1s and VAD has not emitted a segment yet
+                        val silenceSec = (silenceWindows * VAD_WINDOW_SIZE).toDouble() / SAMPLE_RATE
+                        if (wasSpeaking && silenceSec >= 1.1 && speakingBuffer.size >= (SAMPLE_RATE * 0.4).toInt()) {
+                            val decoded = decodeSamples(rec, speakingBuffer)
+                            if (decoded.text.isNotEmpty()) {
+                                val id = if (partialId.isNotEmpty()) partialId else "live-${++seq}"
+                                val start = speakingStartSample.toDouble() / SAMPLE_RATE
+                                val end = (speakingStartSample + speakingBuffer.size).toDouble() / SAMPLE_RATE
+                                synchronized(liveFinalSegments) {
+                                    liveFinalSegments.add(
+                                        NativeSegment(
+                                            id = id,
+                                            start = round2(start),
+                                            end = round2(end),
+                                            speakerId = "0",
+                                            text = decoded.text,
+                                            lang = decoded.lang
+                                        )
+                                    )
+                                }
+                                onLiveCaption(id, round2(start), round2(end), decoded.text, decoded.lang, true)
+                            }
+                            resetSpeakingState()
+                        }
+                    }
                 }
             }
 
             try {
                 while (true) {
-                    val chunk = queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                    if (chunk === POISON_PILL) {
+                    val firstChunk = queue.poll(120, TimeUnit.MILLISECONDS) ?: continue
+                    if (firstChunk === POISON_PILL) {
                         break
                     }
                     if (cancelLiveFlag.get()) {
                         continue
                     }
 
-                    for (s in chunk) {
-                        pending[pendingLen++] = s / 32768f
-                        if (pendingLen == VAD_WINDOW_SIZE) {
-                            val window = pending.copyOf()
-                            val windowStart = totalFedSamples
-                            totalFedSamples += VAD_WINDOW_SIZE
-                            pendingLen = 0
-
-                            vad.acceptWaveform(window)
-                            val detected = vad.isSpeechDetected()
-                            if (detected) {
-                                if (!wasSpeaking) {
-                                    wasSpeaking = true
-                                    speakingStartSample = windowStart
-                                    speakingBuffer = FloatArray(0)
-                                    partialId = "live-${++seq}"
-                                }
-                                speakingBuffer = appendFloatWithCap(speakingBuffer, window, MAX_PREVIEW_SAMPLES)
-                            }
-                            drainVad()
+                    var sawPoison = false
+                    processChunk(firstChunk)
+                    while (!cancelLiveFlag.get()) {
+                        val next = queue.poll() ?: break
+                        if (next === POISON_PILL) {
+                            sawPoison = true
+                            break
                         }
+                        processChunk(next)
+                    }
+                    if (sawPoison) {
+                        break
                     }
 
                     val now = System.currentTimeMillis()
                     if (!cancelLiveFlag.get() &&
                         wasSpeaking &&
-                        speakingBuffer.size >= (SAMPLE_RATE * 1.4).toInt() &&
-                        now - lastPreviewAt >= 1500L
+                        speakingBuffer.size >= (SAMPLE_RATE * 0.55).toInt() &&
+                        now - lastPreviewAt >= 650L
                     ) {
                         lastPreviewAt = now
-                        val text = decodeSamples(rec, speakingBuffer)
-                        if (text.isNotEmpty()) {
+                        val decoded = decodeSamples(rec, speakingBuffer)
+                        if (decoded.text.isNotEmpty()) {
                             val id = if (partialId.isNotEmpty()) partialId else "live-${++seq}"
                             val start = speakingStartSample.toDouble() / SAMPLE_RATE
                             val end = (speakingStartSample + speakingBuffer.size).toDouble() / SAMPLE_RATE
-                            onLiveCaption(id, round2(start), round2(end), text, false)
+                            onLiveCaption(id, round2(start), round2(end), decoded.text, decoded.lang, false)
                         }
                     }
                 }
@@ -427,6 +508,27 @@ class MeetingAudioEngine(private val context: Context) {
                     }
                     vad.flush()
                     drainVad()
+                    if (wasSpeaking && speakingBuffer.size >= (SAMPLE_RATE * 0.35).toInt()) {
+                        val decoded = decodeSamples(rec, speakingBuffer)
+                        if (decoded.text.isNotEmpty()) {
+                            val id = if (partialId.isNotEmpty()) partialId else "live-${++seq}"
+                            val start = speakingStartSample.toDouble() / SAMPLE_RATE
+                            val end = (speakingStartSample + speakingBuffer.size).toDouble() / SAMPLE_RATE
+                            synchronized(liveFinalSegments) {
+                                liveFinalSegments.add(
+                                    NativeSegment(
+                                        id = id,
+                                        start = round2(start),
+                                        end = round2(end),
+                                        speakerId = "0",
+                                        text = decoded.text,
+                                        lang = decoded.lang
+                                    )
+                                )
+                            }
+                            onLiveCaption(id, round2(start), round2(end), decoded.text, decoded.lang, true)
+                        }
+                    }
                 }
             } catch (e: Exception) {
                 if (!cancelLiveFlag.get()) {
@@ -530,6 +632,7 @@ class MeetingAudioEngine(private val context: Context) {
         paths: ResolvedModelPaths,
         enableDiarization: Boolean,
         numSpeakers: Int?,
+        language: String = "auto",
         onProgress: (stage: String, percent: Int, message: String) -> Unit
     ): ProcessResult {
         onProgress("loading", 5, "正在读取音频与加载识别模型...")
@@ -539,7 +642,7 @@ class MeetingAudioEngine(private val context: Context) {
             return ProcessResult(durationSec, wavFile.absolutePath, emptyList(), emptyList())
         }
 
-        val rec = ensureRecognizer(paths)
+        val rec = ensureRecognizer(paths, language)
         val turns: List<NormalizedTurn>
 
         if (enableDiarization) {
@@ -589,9 +692,9 @@ class MeetingAudioEngine(private val context: Context) {
             val vadConfig = VadModelConfig(
                 sileroVadModelConfig = SileroVadModelConfig(
                     model = paths.sileroVad,
-                    threshold = 0.5f,
-                    minSilenceDuration = 0.5f,
-                    minSpeechDuration = 0.25f,
+                    threshold = 0.38f,
+                    minSilenceDuration = 0.4f,
+                    minSpeechDuration = 0.18f,
                     windowSize = VAD_WINDOW_SIZE,
                     maxSpeechDuration = 22f
                 ),
@@ -656,15 +759,16 @@ class MeetingAudioEngine(private val context: Context) {
             val endSample = min(samples.size, ceil((turn.end + 0.1) * SAMPLE_RATE).toInt())
             if (endSample > startSample) {
                 val clip = samples.copyOfRange(startSample, endSample)
-                val text = decodeSamples(rec, clip)
-                if (text.isNotEmpty()) {
+                val decoded = decodeSamples(rec, clip)
+                if (decoded.text.isNotEmpty()) {
                     segments.add(
                         NativeSegment(
                             id = "$meetingId-seg-${segments.size + 1}",
                             start = round2(turn.start),
                             end = round2(turn.end),
                             speakerId = turn.speakerId,
-                            text = text
+                            text = decoded.text,
+                            lang = decoded.lang
                         )
                     )
                     speakerSet.add(turn.speakerId)

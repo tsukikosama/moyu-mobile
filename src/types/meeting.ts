@@ -39,6 +39,35 @@ export type MeetingSource = 'mic' | 'import'
 
 export type MeetingStatus = 'recording' | 'processing' | 'ready' | 'error'
 
+export type MeetingRecognitionLang = 'auto' | 'zh' | 'en' | 'ja' | 'ko' | 'yue'
+
+export type MeetingTranslateTarget = 'off' | 'zh' | 'en' | 'ja' | 'ko'
+
+export type MeetingTranslateLang = Exclude<MeetingTranslateTarget, 'off'>
+
+export const RECOGNITION_LANG_OPTIONS: ReadonlyArray<{
+  value: MeetingRecognitionLang
+  label: string
+}> = [
+  { value: 'auto', label: '自动语种' },
+  { value: 'zh', label: '中文' },
+  { value: 'en', label: 'English' },
+  { value: 'ja', label: '日本語' },
+  { value: 'ko', label: '한국어' },
+  { value: 'yue', label: '粤语' }
+]
+
+export const TRANSLATE_TARGET_OPTIONS: ReadonlyArray<{
+  value: MeetingTranslateTarget
+  label: string
+}> = [
+  { value: 'zh', label: '译为中文' },
+  { value: 'en', label: '译为英文' },
+  { value: 'ja', label: '译为日文' },
+  { value: 'ko', label: '译为韩文' },
+  { value: 'off', label: '关闭翻译' }
+]
+
 export interface MeetingSpeaker {
   id: string
   name: string
@@ -51,6 +80,9 @@ export interface MeetingSegment {
   end: number
   speakerId: string
   text: string
+  lang?: string
+  translatedText?: string
+  translatedLang?: MeetingTranslateLang
 }
 
 export interface MeetingRecord {
@@ -63,6 +95,8 @@ export interface MeetingRecord {
   status: MeetingStatus
   error?: string
   audioPath?: string
+  language?: MeetingRecognitionLang
+  translateTarget?: MeetingTranslateTarget
   speakers: Record<string, MeetingSpeaker>
   segments: MeetingSegment[]
 }
@@ -73,6 +107,10 @@ export interface MeetingLiveCaptionEvent {
   start: number
   end: number
   text: string
+  lang?: string
+  translatedText?: string
+  translating?: boolean
+  translateError?: boolean
   isFinal: boolean
 }
 
@@ -139,6 +177,34 @@ export function stripSenseVoiceTags(text: string): string {
   return text.replace(/<\|[^|]+\|>/g, '').replace(/\s+/g, ' ').trim()
 }
 
+export function formatLangLabel(lang?: string): string {
+  switch ((lang || '').toLowerCase()) {
+    case 'zh':
+      return '中文'
+    case 'en':
+      return 'EN'
+    case 'ja':
+      return '日语'
+    case 'ko':
+      return '韩语'
+    case 'yue':
+      return '粤语'
+    default:
+      return ''
+  }
+}
+
+export function detectTextLang(text: string): string {
+  if (!text) return ''
+  if (/[\u3040-\u30ff]/.test(text)) return 'ja'
+  if (/[\uac00-\ud7af\u1100-\u11ff]/.test(text)) return 'ko'
+  const hanCount = (text.match(/[\u4e00-\u9fff]/g) ?? []).length
+  const latinCount = (text.match(/[A-Za-z]/g) ?? []).length
+  if (hanCount > 0 && hanCount >= latinCount * 0.25) return 'zh'
+  if (latinCount > 0) return 'en'
+  return ''
+}
+
 export function formatMeetingTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '00:00'
   const total = Math.floor(seconds)
@@ -181,6 +247,9 @@ export function buildMeetingMarkdown(record: MeetingRecord): string {
       const timeRange = `${formatMeetingTime(seg.start)} - ${formatMeetingTime(seg.end)}`
       lines.push(`**${speaker}** \`${timeRange}\``)
       lines.push(seg.text)
+      if (seg.translatedText?.trim()) {
+        lines.push(`> 译文：${seg.translatedText.trim()}`)
+      }
       lines.push('')
     }
   }

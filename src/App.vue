@@ -31,6 +31,8 @@ import BottomTabBar, { type AppTab } from '@/components/BottomTabBar.vue'
 import ToolsHub from '@/components/ToolsHub.vue'
 import ProfileCenter from '@/components/ProfileCenter.vue'
 import UpdateModal from '@/components/UpdateModal.vue'
+import MeetingModelSheet from '@/modules/MeetingModelSheet.vue'
+import { meetingState } from '@/services/meetingStore'
 import { checkForUpdates, dismissUpdate, updateState } from '@/services/updater'
 
 const activeTab = ref<AppTab>('workbench')
@@ -48,6 +50,8 @@ const pinned = ref(true)
 const threadRef = ref<HTMLElement>()
 const hostManagerRef = ref<InstanceType<typeof HostManager>>()
 const actionBarRef = ref<InstanceType<typeof ActionBar>>()
+const composerBarRef = ref<InstanceType<typeof ComposerBar>>()
+const voiceModelSheetOpen = ref(false)
 const activeModuleRef = ref<{ handleBack?: () => boolean }>()
 let toastTimer: number | undefined
 let backListener: PluginListenerHandle | undefined
@@ -274,6 +278,15 @@ function handleBackButton() {
     dismissUpdate()
     return
   }
+  if (voiceModelSheetOpen.value) {
+    lastBackAt = 0
+    if (meetingState.models?.downloading) {
+      showToast('模型正在下载中，可先取消下载')
+      return
+    }
+    voiceModelSheetOpen.value = false
+    return
+  }
   if (drawerOpen.value) {
     lastBackAt = 0
     drawerOpen.value = false
@@ -288,6 +301,10 @@ function handleBackButton() {
     return
   }
   if (activeTab.value === 'workbench' && !state.value && hostManagerRef.value?.handleBack()) {
+    lastBackAt = 0
+    return
+  }
+  if (activeTab.value === 'workbench' && state.value && composerBarRef.value?.handleBack()) {
     lastBackAt = 0
     return
   }
@@ -511,6 +528,7 @@ onBeforeUnmount(() => {
         />
 
         <ComposerBar
+          ref="composerBarRef"
           v-model="messageText"
           v-model:role="roleIndex"
           :class="{ 'above-tabs': showBottomTabs }"
@@ -523,7 +541,10 @@ onBeforeUnmount(() => {
           :locked-label="lockedLabel"
           :placeholder="placeholder"
           :error="wsClient.error"
+          :session-key="draftKey"
           @submit="handleSubmit"
+          @toast="showToast"
+          @open-model-sheet="voiceModelSheetOpen = true"
         />
       </template>
     </template>
@@ -531,6 +552,12 @@ onBeforeUnmount(() => {
     <BottomTabBar v-if="showBottomTabs" v-model:active="activeTab" />
 
     <UpdateModal @toast="showToast" />
+
+    <MeetingModelSheet
+      :open="voiceModelSheetOpen"
+      @close="voiceModelSheetOpen = false"
+      @toast="showToast"
+    />
 
     <Transition name="toast">
       <div v-if="toastMsg" class="toast" role="status">{{ toastMsg }}</div>
