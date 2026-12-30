@@ -1,16 +1,29 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { categoryLabels, mobileModules, type MobileModule } from '@/modules/registry'
-import { wsClient } from '@/services/wsClient'
+import { reconnectNow, wsClient } from '@/services/wsClient'
 import AppIcon from './AppIcon.vue'
 
 const emit = defineEmits<{
   open: [mod: MobileModule]
+  goConnect: []
   toast: [message: string]
 }>()
 
+const online = computed(() => wsClient.status === 'connected')
+const connecting = computed(
+  () =>
+    wsClient.status === 'connecting' ||
+    wsClient.status === 'reconnecting' ||
+    wsClient.status === 'pending'
+)
+
 const readyModules = computed(() => mobileModules.filter((m) => m.status === 'ready'))
 const plannedModules = computed(() => mobileModules.filter((m) => m.status === 'planned'))
+
+function needsDesktop(mod: MobileModule): boolean {
+  return mod.requiresConnection ?? Boolean(mod.requiresCapability)
+}
 
 function hasCap(mod: MobileModule) {
   if (!mod.requiresCapability) return true
@@ -22,6 +35,16 @@ function hasCap(mod: MobileModule) {
 function handleTap(mod: MobileModule) {
   if (mod.status === 'planned') {
     emit('toast', `「${mod.name}」已预留接口，后续接入即可使用`)
+    return
+  }
+  if (needsDesktop(mod) && !online.value) {
+    if (mod.tab === 'workbench') {
+      emit('toast', '请先连接电脑以使用 Agent 工作台')
+      emit('open', mod)
+    } else {
+      emit('toast', '该模块需要连接电脑端后使用')
+      emit('goConnect')
+    }
     return
   }
   if (!hasCap(mod)) {
@@ -37,6 +60,37 @@ function handleTap(mod: MobileModule) {
     <div class="hub-intro">
       <h1>工具箱</h1>
       <p class="subtitle">模块化拓展架构，新能力注册后自动呈现于此</p>
+    </div>
+
+    <div v-if="!online" class="offline-banner">
+      <span class="offline-banner-icon">
+        <AppIcon name="laptop" :size="18" />
+      </span>
+      <div class="offline-banner-copy">
+        <strong>
+          {{
+            wsClient.status === 'pending'
+              ? '等待电脑端确认配对'
+              : wsClient.status === 'reconnecting'
+                ? '桌面端连接中断，正在重连…'
+                : wsClient.status === 'connecting'
+                  ? '正在连接桌面端…'
+                  : '尚未连接电脑'
+          }}
+        </strong>
+        <small>连接桌面端后即可使用远程协作能力，离线仍可浏览界面</small>
+      </div>
+      <button
+        v-if="wsClient.status === 'reconnecting'"
+        type="button"
+        class="btn btn-soft offline-banner-btn"
+        @click="reconnectNow()"
+      >
+        立即重连
+      </button>
+      <button v-else type="button" class="btn btn-soft offline-banner-btn" @click="emit('goConnect')">
+        {{ connecting ? '查看进度' : '去连接' }}
+      </button>
     </div>
 
     <div class="hub-group">
@@ -56,7 +110,9 @@ function handleTap(mod: MobileModule) {
             <span class="bento-icon active">
               <AppIcon :name="mod.icon" :size="20" />
             </span>
-            <span class="module-badge ready">{{ mod.badge || '可用' }}</span>
+            <span class="module-badge" :class="{ ready: online || !needsDesktop(mod) }">
+              {{ !online && needsDesktop(mod) ? '需连接电脑' : mod.badge || '可用' }}
+            </span>
           </div>
           <strong>{{ mod.name }}</strong>
           <p>{{ mod.description }}</p>

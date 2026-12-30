@@ -1,14 +1,43 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import type { SavedHost } from '@/types/protocol'
 import { hostStore } from '@/services/hostStore'
 import { applyTheme, themeMode, type ThemeMode } from '@/services/themeStore'
 import { checkForUpdates, CURRENT_BUILD, CURRENT_VERSION, updateState } from '@/services/updater'
-import { connectWithHost, wsClient } from '@/services/wsClient'
+import { connectWithHost, disconnect, reconnectNow, wsClient } from '@/services/wsClient'
 import AppIcon, { type IconName } from './AppIcon.vue'
 
 const emit = defineEmits<{
+  goConnect: []
   switchHost: []
+  disconnect: []
   toast: [message: string]
 }>()
+
+const isConnected = computed(() => wsClient.status === 'connected')
+const isConnecting = computed(
+  () =>
+    wsClient.status === 'connecting' ||
+    wsClient.status === 'reconnecting' ||
+    wsClient.status === 'pending'
+)
+const savedHosts = computed(() =>
+  isConnected.value
+    ? hostStore.hosts.filter((item) => item.url !== wsClient.hostUrl)
+    : hostStore.hosts
+)
+const statusBadgeText = computed(() => {
+  if (isConnected.value) return '已连接'
+  if (wsClient.status === 'pending') return '等待确认'
+  if (wsClient.status === 'reconnecting') return '重连中'
+  if (wsClient.status === 'connecting') return '连接中'
+  return '未连接'
+})
+
+function handleConnectHost(host: SavedHost) {
+  connectWithHost(host)
+  emit('toast', `正在连接 ${host.name}…`)
+}
 
 const themeOptions: { id: ThemeMode; label: string; icon: IconName }[] = [
   { id: 'auto', label: '跟随系统', icon: 'monitor' },
@@ -40,44 +69,108 @@ async function handleCheckUpdate() {
 
     <!-- Current host card -->
     <div class="card profile-host-card">
-      <div class="profile-host-head">
-        <span class="host-avatar large">
-          <AppIcon name="laptop" :size="22" />
-        </span>
-        <div class="profile-host-meta">
-          <div class="host-name-row">
-            <strong>{{ wsClient.hostName || '桌面工作台' }}</strong>
-            <span class="status-badge online">已连接</span>
+      <template v-if="isConnected">
+        <div class="profile-host-head">
+          <span class="host-avatar large">
+            <AppIcon name="laptop" :size="22" />
+          </span>
+          <div class="profile-host-meta">
+            <div class="host-name-row">
+              <strong>{{ wsClient.hostName || '桌面工作台' }}</strong>
+              <span class="status-badge online">{{ statusBadgeText }}</span>
+            </div>
+            <small>{{ wsClient.hostUrl }}</small>
           </div>
-          <small>{{ wsClient.hostUrl }}</small>
         </div>
-      </div>
 
-      <div v-if="wsClient.capabilities.length" class="cap-row">
-        <span v-for="cap in wsClient.capabilities" :key="cap" class="cap-pill">{{ cap }}</span>
-      </div>
+        <div v-if="wsClient.capabilities.length" class="cap-row">
+          <span v-for="cap in wsClient.capabilities" :key="cap" class="cap-pill">{{ cap }}</span>
+        </div>
 
-      <div class="profile-host-actions">
-        <button type="button" class="btn btn-soft action-pill" @click="emit('switchHost')">
-          <AppIcon name="switch" :size="15" />
-          <span>切换或配对电脑</span>
-        </button>
-      </div>
+        <div class="profile-host-actions">
+          <button type="button" class="btn btn-soft action-pill" @click="emit('switchHost')">
+            <AppIcon name="switch" :size="15" />
+            <span>切换或配对电脑</span>
+          </button>
+          <button type="button" class="btn btn-danger-soft action-pill" @click="emit('disconnect')">
+            <span>断开连接</span>
+          </button>
+        </div>
+      </template>
+
+      <template v-else-if="isConnecting">
+        <div class="profile-host-head">
+          <span class="host-avatar large">
+            <AppIcon name="laptop" :size="22" />
+          </span>
+          <div class="profile-host-meta">
+            <div class="host-name-row">
+              <strong>{{ wsClient.hostName || '桌面工作台' }}</strong>
+              <span class="status-badge pending">{{ statusBadgeText }}</span>
+            </div>
+            <small>{{ wsClient.notice || wsClient.hostUrl }}</small>
+          </div>
+        </div>
+
+        <div class="profile-host-actions">
+          <button
+            v-if="wsClient.status === 'reconnecting'"
+            type="button"
+            class="btn btn-primary action-pill"
+            @click="reconnectNow()"
+          >
+            <span>立即重连</span>
+          </button>
+          <button type="button" class="btn btn-soft action-pill" @click="emit('goConnect')">
+            <span>查看状态</span>
+          </button>
+          <button type="button" class="btn btn-ghost action-pill" @click="disconnect()">
+            <span>取消</span>
+          </button>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="profile-host-head">
+          <span class="host-avatar large">
+            <AppIcon name="laptop" :size="22" />
+          </span>
+          <div class="profile-host-meta">
+            <div class="host-name-row">
+              <strong>未连接电脑</strong>
+              <span class="status-badge">{{ statusBadgeText }}</span>
+            </div>
+            <small>
+              {{
+                wsClient.error ||
+                '离线状态仍可查看工具箱、切换主题和检查更新；连接桌面端后即可使用完整远程功能'
+              }}
+            </small>
+          </div>
+        </div>
+
+        <div class="profile-host-actions">
+          <button type="button" class="btn btn-primary action-pill" @click="emit('goConnect')">
+            <AppIcon name="qr" :size="15" />
+            <span>扫码 / 配对电脑</span>
+          </button>
+        </div>
+      </template>
     </div>
 
     <!-- Saved hosts quick switcher -->
-    <div v-if="hostStore.hosts.length > 1" class="hub-group">
+    <div v-if="savedHosts.length > 0" class="hub-group">
       <div class="hub-group-head">
-        <h2>其他已配对电脑</h2>
-        <span class="hub-count">{{ hostStore.hosts.length - 1 }}</span>
+        <h2>{{ isConnected ? '其他已配对电脑' : '已配对电脑' }}</h2>
+        <span class="hub-count">{{ savedHosts.length }}</span>
       </div>
       <div class="host-list">
         <button
-          v-for="h in hostStore.hosts.filter((item) => item.url !== wsClient.hostUrl)"
+          v-for="h in savedHosts"
           :key="h.id"
           type="button"
           class="host-item compact"
-          @click="connectWithHost(h)"
+          @click="handleConnectHost(h)"
         >
           <span class="host-avatar">
             <AppIcon name="laptop" :size="18" />
@@ -107,6 +200,39 @@ async function handleCheckUpdate() {
         >
           <AppIcon :name="opt.icon" :size="15" />
           <span>{{ opt.label }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Companion desktop guide -->
+    <div class="hub-group">
+      <div class="hub-group-head">
+        <h2>使用说明</h2>
+      </div>
+      <div class="card companion-card">
+        <div class="companion-head">
+          <span class="offline-banner-icon">
+            <AppIcon name="laptop" :size="18" />
+          </span>
+          <strong>需配套 Moyu App 桌面端使用</strong>
+          <span class="module-badge">配套说明</span>
+        </div>
+        <p class="companion-desc">
+          Moyu Agent 手机端是 <strong>Moyu App（摸鱼神器）桌面端</strong> 的配套客户端，Agent
+          工作台、实时对话与任务审批等远程能力需连接电脑端使用；未连接时仍可自由浏览其他页面、调整外观主题与检查更新。
+        </p>
+        <ol class="companion-steps">
+          <li>在电脑上启动 <strong>Moyu App</strong> 桌面客户端；</li>
+          <li>进入「Agent 工作台 → 手机访问」，选择局域网或 Tailscale 网卡并开启服务；</li>
+          <li>回到手机端「工作台」，扫码或输入电脑地址与 6 位配对码即可完成配对（后续支持自动重连）。</li>
+        </ol>
+        <button
+          v-if="!isConnected"
+          type="button"
+          class="btn btn-soft btn-block"
+          @click="emit('goConnect')"
+        >
+          前往连接电脑
         </button>
       </div>
     </div>

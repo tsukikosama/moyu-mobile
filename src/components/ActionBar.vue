@@ -38,6 +38,16 @@ function submitRevise() {
   if (!note) return
   void trigger('revise', note)
 }
+
+function handleBack(): boolean {
+  if (reviseOpen.value) {
+    reviseOpen.value = false
+    return true
+  }
+  return false
+}
+
+defineExpose({ handleBack })
 </script>
 
 <template>

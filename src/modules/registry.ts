@@ -12,6 +12,8 @@ export interface MobileModule {
   status: 'ready' | 'planned'
   badge?: string
   requiresCapability?: string
+  /** Whether the module requires an active desktop connection. Defaults to true when `requiresCapability` is set. */
+  requiresConnection?: boolean
   /** Built-in tab target, when the module lives in a primary tab */
   tab?: 'workbench'
   /** Standalone Vue component rendered when opened from ToolsHub */
@@ -40,6 +42,7 @@ export const mobileModules: MobileModule[] = [
     status: 'ready',
     badge: '已就绪',
     requiresCapability: 'agent-workbench',
+    requiresConnection: true,
     tab: 'workbench'
   },
   {

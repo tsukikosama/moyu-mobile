@@ -182,6 +182,20 @@ function openManual() {
   pingStatus.value = 'idle'
 }
 
+function handleBack(): boolean {
+  if (mode.value !== 'home') {
+    closeSubMode()
+    return true
+  }
+  if (editingId.value) {
+    editingId.value = ''
+    return true
+  }
+  return false
+}
+
+defineExpose({ handleBack })
+
 onMounted(() => {
   void refreshHostPings()
 })

@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core'
+import { App } from '@capacitor/app'
 import { hostStore } from '@/services/hostStore'
 import {
   connectWithHost,
@@ -29,7 +31,7 @@ import BottomTabBar, { type AppTab } from '@/components/BottomTabBar.vue'
 import ToolsHub from '@/components/ToolsHub.vue'
 import ProfileCenter from '@/components/ProfileCenter.vue'
 import UpdateModal from '@/components/UpdateModal.vue'
-import { checkForUpdates } from '@/services/updater'
+import { checkForUpdates, dismissUpdate, updateState } from '@/services/updater'
 
 const activeTab = ref<AppTab>('workbench')
 const activeModule = ref<MobileModule | null>(null)
@@ -44,14 +46,22 @@ const drafts = ref<Record<string, string>>({})
 const toastMsg = ref('')
 const pinned = ref(true)
 const threadRef = ref<HTMLElement>()
+const hostManagerRef = ref<InstanceType<typeof HostManager>>()
+const actionBarRef = ref<InstanceType<typeof ActionBar>>()
 let toastTimer: number | undefined
+let backListener: PluginListenerHandle | undefined
+let unmounted = false
+let lastBackAt = 0
+const EXIT_CONFIRM_MS = 2000
 
 const state = computed(() => wsClient.appState)
 const detail = computed(() => wsClient.detail)
 const online = computed(() => wsClient.status === 'connected')
 
 const showBottomTabs = computed(
-  () => !!state.value && !activeModule.value && !(activeTab.value === 'workbench' && selectedId.value)
+  () =>
+    !activeModule.value &&
+    !(activeTab.value === 'workbench' && !!state.value && !!selectedId.value)
 )
 
 const currentJobs = computed(() => state.value?.jobs.filter((j) => j.space === spaceId.value) ?? [])
@@ -139,6 +149,21 @@ function openModule(mod: MobileModule) {
 function changeSpace(id: string) {
   spaceId.value = id
   selectSession('')
+}
+
+function goConnect() {
+  drawerOpen.value = false
+  activeModule.value = null
+  selectedId.value = ''
+  activeTab.value = 'workbench'
+}
+
+function handleDisconnect() {
+  disconnect()
+  drawerOpen.value = false
+  activeModule.value = null
+  selectedId.value = ''
+  showToast('已断开与电脑的连接')
 }
 
 function handleSwitchHost() {
@@ -238,10 +263,73 @@ const offError = onWsEvent('error', (text) => {
   showToast(text)
 })
 
+function handleBackButton() {
+  if (updateState.modalOpen && updateState.latest) {
+    lastBackAt = 0
+    if (updateState.downloading) {
+      showToast('正在下载更新，请稍候…')
+      return
+    }
+    dismissUpdate()
+    return
+  }
+  if (drawerOpen.value) {
+    lastBackAt = 0
+    drawerOpen.value = false
+    return
+  }
+  if (activeModule.value) {
+    lastBackAt = 0
+    activeModule.value = null
+    return
+  }
+  if (activeTab.value === 'workbench' && !state.value && hostManagerRef.value?.handleBack()) {
+    lastBackAt = 0
+    return
+  }
+  if (activeTab.value === 'workbench' && state.value && selectedId.value && actionBarRef.value?.handleBack()) {
+    lastBackAt = 0
+    return
+  }
+  if (activeTab.value === 'workbench' && state.value && selectedId.value) {
+    lastBackAt = 0
+    if (wsClient.sending) {
+      showToast('消息正在发送中，请稍候…')
+      return
+    }
+    selectSession('')
+    return
+  }
+  if (activeTab.value !== 'workbench') {
+    lastBackAt = 0
+    activeTab.value = 'workbench'
+    return
+  }
+  const now = Date.now()
+  if (now - lastBackAt < EXIT_CONFIRM_MS) {
+    lastBackAt = 0
+    toastMsg.value = ''
+    window.clearTimeout(toastTimer)
+    void App.minimizeApp().catch(() => App.exitApp())
+  } else {
+    lastBackAt = now
+    showToast('再滑一次返回桌面')
+  }
+}
+
 onMounted(() => {
   const last = hostStore.activeHost.value ?? hostStore.hosts[0]
   if (last) {
     connectWithHost(last)
+  }
+  if (Capacitor.isNativePlatform()) {
+    void App.addListener('backButton', handleBackButton).then((handle) => {
+      if (unmounted) {
+        void handle.remove()
+      } else {
+        backListener = handle
+      }
+    })
   }
   window.setTimeout(() => {
     void checkForUpdates(true)
@@ -249,6 +337,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
+  void backListener?.remove()
   offState()
   offSent()
   offDecided()
@@ -259,48 +349,55 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="app-shell">
-    <HostManager v-if="!state" @toast="showToast" />
+    <!-- Standalone Module View -->
+    <template v-if="activeModule">
+      <header class="topbar">
+        <button type="button" class="icon-btn" aria-label="返回" @click="activeModule = null">
+          <AppIcon name="arrow-left" />
+        </button>
+        <div
+          class="topbar-center"
+          :style="!online ? 'cursor: pointer' : undefined"
+          @click="!online && reconnectNow()"
+        >
+          <strong>{{ activeModule.name }}</strong>
+          <span class="topbar-status">
+            <span class="status-dot" :class="{ online }"></span>
+            {{ online ? '已连接' : '未连接' }}
+          </span>
+        </div>
+        <span class="icon-spacer"></span>
+      </header>
+      <main class="thread-scroll">
+        <component :is="activeModule.component" @toast="showToast" />
+      </main>
+    </template>
 
+    <!-- Tools Hub Tab -->
+    <template v-else-if="activeTab === 'tools'">
+      <main class="thread-scroll tab-scroll">
+        <ToolsHub @open="openModule" @go-connect="goConnect" @toast="showToast" />
+      </main>
+    </template>
+
+    <!-- Profile / Settings Tab -->
+    <template v-else-if="activeTab === 'me'">
+      <main class="thread-scroll tab-scroll">
+        <ProfileCenter
+          @go-connect="goConnect"
+          @switch-host="handleSwitchHost"
+          @disconnect="handleDisconnect"
+          @toast="showToast"
+        />
+      </main>
+    </template>
+
+    <!-- Workbench Tab -->
     <template v-else>
-      <!-- Standalone Module View -->
-      <template v-if="activeModule">
-        <header class="topbar">
-          <button type="button" class="icon-btn" aria-label="返回" @click="activeModule = null">
-            <AppIcon name="arrow-left" />
-          </button>
-          <div
-            class="topbar-center"
-            :style="!online ? 'cursor: pointer' : undefined"
-            @click="!online && reconnectNow()"
-          >
-            <strong>{{ activeModule.name }}</strong>
-            <span class="topbar-status">
-              <span class="status-dot" :class="{ online }"></span>
-              {{ online ? '已连接' : '未连接' }}
-            </span>
-          </div>
-          <span class="icon-spacer"></span>
-        </header>
-        <main class="thread-scroll">
-          <component :is="activeModule.component" @toast="showToast" />
-        </main>
-      </template>
+      <main v-if="!state" class="thread-scroll host-scroll">
+        <HostManager ref="hostManagerRef" @toast="showToast" />
+      </main>
 
-      <!-- Tools Hub Tab -->
-      <template v-else-if="activeTab === 'tools'">
-        <main class="thread-scroll tab-scroll">
-          <ToolsHub @open="openModule" @toast="showToast" />
-        </main>
-      </template>
-
-      <!-- Profile / Settings Tab -->
-      <template v-else-if="activeTab === 'me'">
-        <main class="thread-scroll tab-scroll">
-          <ProfileCenter @switch-host="handleSwitchHost" @toast="showToast" />
-        </main>
-      </template>
-
-      <!-- Workbench Tab -->
       <template v-else>
         <header class="topbar">
           <button
@@ -398,6 +495,7 @@ onBeforeUnmount(() => {
 
         <ActionBar
           v-if="selectedId && detail"
+          ref="actionBarRef"
           :detail="detail"
           :online="online"
           :deciding="wsClient.deciding"
@@ -420,9 +518,9 @@ onBeforeUnmount(() => {
           @submit="handleSubmit"
         />
       </template>
-
-      <BottomTabBar v-if="showBottomTabs" v-model:active="activeTab" />
     </template>
+
+    <BottomTabBar v-if="showBottomTabs" v-model:active="activeTab" />
 
     <UpdateModal @toast="showToast" />
 
