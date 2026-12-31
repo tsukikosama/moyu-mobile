@@ -20,6 +20,8 @@ export interface MobileModule {
   syncCapability?: string
   /** Built-in tab target, when the module lives in a primary tab */
   tab?: 'workbench'
+  /** Layout mode for standalone module views. Defaults to 'scroll'. */
+  layout?: 'scroll' | 'viewport'
   /** Standalone Vue component rendered when opened from ToolsHub */
   component?: Component
 }
@@ -70,6 +72,7 @@ export const mobileModules: MobileModule[] = [
     badge: '离线可用',
     syncCapability: 'idea-vault',
     requiresConnection: false,
+    layout: 'viewport',
     component: IdeaVault
   },
   {

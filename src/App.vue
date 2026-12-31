@@ -426,7 +426,7 @@ onBeforeUnmount(() => {
         </div>
         <span class="icon-spacer"></span>
       </header>
-      <main class="thread-scroll">
+      <main :class="activeModule.layout === 'viewport' ? 'module-viewport' : 'thread-scroll module-scroll'">
         <component
           :is="activeModule.component"
           ref="activeModuleRef"

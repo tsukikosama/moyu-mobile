@@ -1,9 +1,17 @@
 package com.moyu.agent
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import androidx.core.content.ContextCompat
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -15,6 +23,18 @@ data class ResolvedModelPaths(
     val sileroVad: String,
     val pyannoteSeg: String,
     val speakerEmbedding: String
+)
+
+data class ModelMigrationResult(
+    val migratedCount: Int,
+    val cleanedCount: Int,
+    val state: JSObject
+)
+
+data class ModelFolderImportResult(
+    val importedCount: Int,
+    val skippedCount: Int,
+    val state: JSObject
 )
 
 private data class ModelFileSpec(
@@ -112,9 +132,57 @@ class MeetingModelManager(private val context: Context) {
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val modelsDir = File(context.filesDir, "meeting-models")
+    private val privateModelsDir = File(context.filesDir, "meeting-models")
+    @Suppress("DEPRECATION")
+    private val sharedModelsDir = File(
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
+        "MoyuAgent/meeting-models"
+    )
     private val downloading = AtomicBoolean(false)
+    private val storageOpActive = AtomicBoolean(false)
     private val cancelRequested = AtomicBoolean(false)
+
+    fun isBusy(): Boolean = downloading.get() || storageOpActive.get()
+
+    fun hasSharedStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun ensureDirWithNoMedia(dir: File): Boolean {
+        if (!dir.exists() && !dir.mkdirs()) {
+            return false
+        }
+        if (dir == sharedModelsDir) {
+            try {
+                val noMedia = File(dir, ".nomedia")
+                if (!noMedia.exists()) {
+                    noMedia.createNewFile()
+                }
+            } catch (_: Exception) {
+                // Best effort only
+            }
+        }
+        return true
+    }
+
+    private fun activeWriteDir(): File {
+        if (hasSharedStorageAccess() && ensureDirWithNoMedia(sharedModelsDir)) {
+            return sharedModelsDir
+        }
+        ensureDirWithNoMedia(privateModelsDir)
+        return privateModelsDir
+    }
 
     private fun getMirror(): String {
         val raw = prefs.getString(KEY_MIRROR, MIRROR_HF_CN) ?: MIRROR_HF_CN
@@ -127,15 +195,55 @@ class MeetingModelManager(private val context: Context) {
         return getState()
     }
 
-    private fun fileFor(spec: ModelFileSpec): File {
-        return File(modelsDir, spec.relativePath)
+    private fun minValidBytes(spec: ModelFileSpec): Long {
+        return (spec.expectedBytes * 0.5).toLong().coerceAtLeast(1024L)
+    }
+
+    private fun isFileValidAt(file: File, spec: ModelFileSpec): Boolean {
+        if (!file.exists() || !file.isFile) return false
+        return file.length() >= minValidBytes(spec)
+    }
+
+    private fun resolveExistingFile(spec: ModelFileSpec): File? {
+        if (hasSharedStorageAccess()) {
+            val sharedFile = File(sharedModelsDir, spec.relativePath)
+            if (isFileValidAt(sharedFile, spec)) {
+                return sharedFile
+            }
+        }
+        val privateFile = File(privateModelsDir, spec.relativePath)
+        if (isFileValidAt(privateFile, spec)) {
+            return privateFile
+        }
+        return null
     }
 
     private fun isFileValid(spec: ModelFileSpec): Boolean {
-        val f = fileFor(spec)
-        if (!f.exists() || !f.isFile) return false
-        val minSize = (spec.expectedBytes * 0.5).toLong().coerceAtLeast(1024L)
-        return f.length() >= minSize
+        return resolveExistingFile(spec) != null
+    }
+
+    fun hasPrivateModels(): Boolean {
+        return MODEL_SPECS.any { spec ->
+            spec.files.any { f -> isFileValidAt(File(privateModelsDir, f.relativePath), f) }
+        }
+    }
+
+    private fun findFileSpec(relativePath: String): ModelFileSpec? {
+        for (spec in MODEL_SPECS) {
+            for (f in spec.files) {
+                if (f.relativePath == relativePath) return f
+            }
+        }
+        return null
+    }
+
+    private fun resolveSpecPath(relativePath: String): String {
+        val spec = findFileSpec(relativePath)
+        if (spec != null) {
+            resolveExistingFile(spec)?.let { return it.absolutePath }
+        }
+        val fallbackBase = if (hasSharedStorageAccess()) sharedModelsDir else privateModelsDir
+        return File(fallbackBase, relativePath).absolutePath
     }
 
     private fun isModelDownloaded(spec: ModelSpec): Boolean {
@@ -152,14 +260,13 @@ class MeetingModelManager(private val context: Context) {
 
     fun resolvePaths(): ResolvedModelPaths {
         return ResolvedModelPaths(
-            senseVoiceModel = File(modelsDir, "sense-voice/model.int8.onnx").absolutePath,
-            senseVoiceTokens = File(modelsDir, "sense-voice/tokens.txt").absolutePath,
-            sileroVad = File(modelsDir, "silero-vad/silero_vad.onnx").absolutePath,
-            pyannoteSeg = File(modelsDir, "pyannote-seg/model.onnx").absolutePath,
-            speakerEmbedding = File(
-                modelsDir,
+            senseVoiceModel = resolveSpecPath("sense-voice/model.int8.onnx"),
+            senseVoiceTokens = resolveSpecPath("sense-voice/tokens.txt"),
+            sileroVad = resolveSpecPath("silero-vad/silero_vad.onnx"),
+            pyannoteSeg = resolveSpecPath("pyannote-seg/model.onnx"),
+            speakerEmbedding = resolveSpecPath(
                 "speaker-embedding/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
-            ).absolutePath
+            )
         )
     }
 
@@ -195,8 +302,13 @@ class MeetingModelManager(private val context: Context) {
             items.put(item)
         }
 
+        val sharedAccess = hasSharedStorageAccess()
         val state = JSObject()
-        state.put("dir", modelsDir.absolutePath)
+        state.put("dir", (if (sharedAccess) sharedModelsDir else privateModelsDir).absolutePath)
+        state.put("sharedDir", sharedModelsDir.absolutePath)
+        state.put("storageMode", if (sharedAccess) "shared" else "private")
+        state.put("hasSharedStorageAccess", sharedAccess)
+        state.put("hasPrivateModels", hasPrivateModels())
         state.put("mirror", getMirror())
         state.put("readyForAsr", readyAsr)
         state.put("readyForDiarization", readyDiarization)
@@ -210,8 +322,8 @@ class MeetingModelManager(private val context: Context) {
     }
 
     fun deleteModels(modelIds: List<String>?): JSObject {
-        if (downloading.get()) {
-            throw IllegalStateException("模型正在下载中，请先取消下载")
+        if (isBusy()) {
+            throw IllegalStateException("模型正在下载或迁移中，请稍候")
         }
         val targets = if (modelIds.isNullOrEmpty()) {
             MODEL_SPECS
@@ -219,16 +331,266 @@ class MeetingModelManager(private val context: Context) {
             val idSet = modelIds.toSet()
             MODEL_SPECS.filter { idSet.contains(it.id) }
         }
+        val sharedAccess = hasSharedStorageAccess()
         for (spec in targets) {
-            val dir = File(modelsDir, spec.id)
-            if (dir.exists()) {
-                dir.deleteRecursively()
+            val privateDir = File(privateModelsDir, spec.id)
+            if (privateDir.exists()) {
+                privateDir.deleteRecursively()
+            }
+            if (sharedAccess) {
+                val sharedDir = File(sharedModelsDir, spec.id)
+                if (sharedDir.exists()) {
+                    sharedDir.deleteRecursively()
+                }
             }
         }
         return getState()
     }
 
+    fun migratePrivateModelsToShared(): ModelMigrationResult {
+        if (!hasSharedStorageAccess()) {
+            throw IllegalStateException("尚未授予共享存储访问权限")
+        }
+        if (downloading.get() || !storageOpActive.compareAndSet(false, true)) {
+            throw IllegalStateException("模型正在下载或迁移中，请稍候")
+        }
+
+        var migratedCount = 0
+        var cleanedCount = 0
+        try {
+            if (!ensureDirWithNoMedia(sharedModelsDir)) {
+                throw IllegalStateException("无法创建共享模型目录")
+            }
+
+            for (spec in MODEL_SPECS) {
+                for (fileSpec in spec.files) {
+                    val privFile = File(privateModelsDir, fileSpec.relativePath)
+                    if (!isFileValidAt(privFile, fileSpec)) {
+                        continue
+                    }
+
+                    val sharedFile = File(sharedModelsDir, fileSpec.relativePath)
+                    if (isFileValidAt(sharedFile, fileSpec)) {
+                        if (privFile.delete()) {
+                            cleanedCount++
+                        }
+                        continue
+                    }
+
+                    val parent = sharedFile.parentFile
+                    if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                        throw IllegalStateException("无法创建共享目录：${parent.name}")
+                    }
+
+                    val partFile = File(sharedFile.absolutePath + ".part")
+                    if (partFile.exists()) {
+                        partFile.delete()
+                    }
+
+                    try {
+                        FileInputStream(privFile).use { input ->
+                            FileOutputStream(partFile).use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                }
+                                output.flush()
+                            }
+                        }
+                        if (!isFileValidAt(partFile, fileSpec)) {
+                            partFile.delete()
+                            throw IllegalStateException("迁移校验失败：${fileSpec.label}")
+                        }
+                        if (sharedFile.exists()) {
+                            sharedFile.delete()
+                        }
+                        if (!partFile.renameTo(sharedFile)) {
+                            partFile.copyTo(sharedFile, overwrite = true)
+                            partFile.delete()
+                        }
+                        if (!isFileValidAt(sharedFile, fileSpec)) {
+                            throw IllegalStateException("迁移后文件校验失败：${fileSpec.label}")
+                        }
+                        privFile.delete()
+                        migratedCount++
+                    } catch (e: Exception) {
+                        if (partFile.exists()) {
+                            partFile.delete()
+                        }
+                        throw e
+                    }
+                }
+            }
+
+            cleanupEmptyDirs(privateModelsDir)
+            return ModelMigrationResult(migratedCount, cleanedCount, getState())
+        } finally {
+            storageOpActive.set(false)
+        }
+    }
+
+    private fun cleanupEmptyDirs(root: File) {
+        if (!root.exists() || !root.isDirectory) return
+        val children = root.listFiles() ?: return
+        for (child in children) {
+            if (child.isDirectory) {
+                cleanupEmptyDirs(child)
+                if (child.listFiles().isNullOrEmpty()) {
+                    child.delete()
+                }
+            }
+        }
+    }
+
+    fun importModelsFromTreeUri(treeUri: Uri): ModelFolderImportResult {
+        if (downloading.get() || !storageOpActive.compareAndSet(false, true)) {
+            throw IllegalStateException("模型正在下载或迁移中，请稍候")
+        }
+
+        var importedCount = 0
+        var skippedCount = 0
+        try {
+            val writeDir = activeWriteDir()
+            val pendingSpecs = mutableListOf<ModelFileSpec>()
+            for (spec in MODEL_SPECS) {
+                for (fileSpec in spec.files) {
+                    if (resolveExistingFile(fileSpec) != null) {
+                        skippedCount++
+                    } else {
+                        pendingSpecs.add(fileSpec)
+                    }
+                }
+            }
+
+            if (pendingSpecs.isEmpty()) {
+                return ModelFolderImportResult(0, skippedCount, getState())
+            }
+
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val discovered = mutableListOf<DiscoveredDocFile>()
+            collectTreeFiles(treeUri, rootDocId, "", 0, discovered)
+
+            for (fileSpec in pendingSpecs) {
+                val minBytes = minValidBytes(fileSpec)
+                val targetRelLower = fileSpec.relativePath.replace('\\', '/').lowercase()
+                val labelLower = fileSpec.label.lowercase()
+
+                val match = discovered.firstOrNull { entry ->
+                    val sizeOk = entry.size <= 0L || entry.size >= minBytes
+                    sizeOk && entry.relativePathLower.endsWith(targetRelLower)
+                } ?: discovered.firstOrNull { entry ->
+                    val sizeOk = entry.size <= 0L || entry.size >= minBytes
+                    sizeOk && entry.displayNameLower == labelLower
+                } ?: continue
+
+                val targetFile = File(writeDir, fileSpec.relativePath)
+                val parent = targetFile.parentFile
+                if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                    throw IllegalStateException("无法创建目录：${parent.name}")
+                }
+
+                val partFile = File(targetFile.absolutePath + ".part")
+                if (partFile.exists()) {
+                    partFile.delete()
+                }
+
+                val input = context.contentResolver.openInputStream(match.uri) ?: continue
+                try {
+                    input.use { stream ->
+                        FileOutputStream(partFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = stream.read(buffer)
+                                if (read == -1) break
+                                output.write(buffer, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+                    if (!isFileValidAt(partFile, fileSpec)) {
+                        partFile.delete()
+                        continue
+                    }
+                    if (targetFile.exists()) {
+                        targetFile.delete()
+                    }
+                    if (!partFile.renameTo(targetFile)) {
+                        partFile.copyTo(targetFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    if (isFileValidAt(targetFile, fileSpec)) {
+                        importedCount++
+                    }
+                } catch (_: Exception) {
+                    if (partFile.exists()) {
+                        partFile.delete()
+                    }
+                }
+            }
+
+            return ModelFolderImportResult(importedCount, skippedCount, getState())
+        } finally {
+            storageOpActive.set(false)
+        }
+    }
+
+    private data class DiscoveredDocFile(
+        val uri: Uri,
+        val displayNameLower: String,
+        val relativePathLower: String,
+        val size: Long
+    )
+
+    private fun collectTreeFiles(
+        treeUri: Uri,
+        parentDocId: String,
+        prefix: String,
+        depth: Int,
+        out: MutableList<DiscoveredDocFile>
+    ) {
+        if (depth > 3) return
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+        context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+            while (cursor.moveToNext()) {
+                val childId = if (idIdx >= 0) cursor.getString(idIdx) else null
+                val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                if (childId.isNullOrBlank() || name.isNullOrBlank()) continue
+                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else ""
+                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+                val rel = if (prefix.isEmpty()) name else "$prefix/$name"
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    collectTreeFiles(treeUri, childId, rel, depth + 1, out)
+                } else {
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                    out.add(
+                        DiscoveredDocFile(
+                            uri = docUri,
+                            displayNameLower = name.lowercase(),
+                            relativePathLower = rel.lowercase(),
+                            size = size
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun downloadModels(modelIds: List<String>?, onProgress: (JSObject) -> Unit): JSObject {
+        if (storageOpActive.get()) {
+            throw IllegalStateException("模型正在迁移或导入中，请稍候")
+        }
         if (!downloading.compareAndSet(false, true)) {
             throw IllegalStateException("已有模型下载任务正在进行")
         }
@@ -254,6 +616,7 @@ class MeetingModelManager(private val context: Context) {
             return getState()
         }
 
+        val writeDir = activeWriteDir()
         val mirrorBase = MIRROR_BASES[getMirror()] ?: "https://hf-mirror.com"
         val grandTotal = pendingFiles.sumOf { it.second.expectedBytes }.coerceAtLeast(1L)
         var completedBytes = 0L
@@ -261,7 +624,7 @@ class MeetingModelManager(private val context: Context) {
         var lastFileName = pendingFiles.last().second.label
 
         try {
-            if (!modelsDir.exists() && !modelsDir.mkdirs()) {
+            if (!writeDir.exists() && !writeDir.mkdirs()) {
                 throw IllegalStateException("无法创建模型存储目录")
             }
 
@@ -273,7 +636,7 @@ class MeetingModelManager(private val context: Context) {
                 lastModelId = spec.id
                 lastFileName = fileSpec.label
 
-                val targetFile = fileFor(fileSpec)
+                val targetFile = File(writeDir, fileSpec.relativePath)
                 val parent = targetFile.parentFile
                 if (parent != null && !parent.exists() && !parent.mkdirs()) {
                     throw IllegalStateException("无法创建目录：${parent.name}")

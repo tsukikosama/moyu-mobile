@@ -138,8 +138,16 @@ const liveCharCount = computed(() =>
 
 const modelSummaryText = computed(() => {
   if (!models.value) return '正在检查本地模型…'
-  if (models.value.readyForDiarization) return '离线转写 + 多人声纹已就绪'
-  if (models.value.readyForAsr) return '离线转写已就绪 · 可按需下载声纹'
+  const shared = models.value.storageMode === 'shared' || Boolean(models.value.hasSharedStorageAccess)
+  if (models.value.readyForDiarization) {
+    return shared ? '离线转写 + 声纹已就绪 · 共享目录' : '离线转写 + 多人声纹已就绪'
+  }
+  if (models.value.readyForAsr) {
+    return shared ? '离线转写已就绪 · 共享目录' : '离线转写已就绪 · 可按需下载声纹'
+  }
+  if (isMeetingNative && !shared) {
+    return '未检测到模型 · 已下载可授权复用，或立即下载 (~230 MB)'
+  }
   return '首次使用需下载离线识别模型（约 230 MB）'
 })
 
@@ -1188,7 +1196,7 @@ onBeforeUnmount(() => {
       >
         <span class="model-bar-dot" :class="{ ready: models?.readyForAsr, full: models?.readyForDiarization }"></span>
         <span class="model-bar-text">{{ modelSummaryText }}</span>
-        <span class="model-bar-action">{{ models?.readyForAsr ? '管理' : '去下载' }}</span>
+        <span class="model-bar-action">{{ models?.readyForAsr ? '管理' : '去设置' }}</span>
       </button>
 
       <!-- Live Recognition Console Hero -->

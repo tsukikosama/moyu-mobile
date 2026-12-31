@@ -3,7 +3,10 @@ package com.moyu.agent
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
@@ -28,7 +31,14 @@ import java.util.concurrent.Executors
 @CapacitorPlugin(
     name = "MeetingAsr",
     permissions = [
-        Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone")
+        Permission(strings = [Manifest.permission.RECORD_AUDIO], alias = "microphone"),
+        Permission(
+            strings = [
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ],
+            alias = "storage"
+        )
     ]
 )
 class MeetingAsrPlugin : Plugin() {
@@ -100,6 +110,121 @@ class MeetingAsrPlugin : Plugin() {
             call.resolve(modelManager.deleteModels(modelIds))
         } catch (e: Exception) {
             call.reject(e.message ?: "删除模型失败")
+        }
+    }
+
+    @PluginMethod
+    fun requestSharedStoragePermission(call: PluginCall) {
+        if (modelManager.hasSharedStorageAccess()) {
+            resolveStoragePermissionResult(call, openedSettings = false)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val appIntent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                )
+                startActivityForResult(call, appIntent, "manageStorageCallback")
+            } catch (_: Exception) {
+                try {
+                    val fallbackIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    startActivityForResult(call, fallbackIntent, "manageStorageCallback")
+                } catch (e: Exception) {
+                    call.reject(e.message ?: "无法打开文件访问权限设置")
+                }
+            }
+            return
+        }
+        requestPermissionForAlias("storage", call, "storagePermsCallback")
+    }
+
+    @ActivityCallback
+    private fun manageStorageCallback(call: PluginCall, result: ActivityResult) {
+        resolveStoragePermissionResult(call, openedSettings = true)
+    }
+
+    @PermissionCallback
+    private fun storagePermsCallback(call: PluginCall) {
+        resolveStoragePermissionResult(call, openedSettings = false)
+    }
+
+    private fun resolveStoragePermissionResult(call: PluginCall, openedSettings: Boolean) {
+        downloadExecutor.execute {
+            val granted = modelManager.hasSharedStorageAccess()
+            var migratedCount = 0
+            var cleanedCount = 0
+            if (granted && modelManager.hasPrivateModels() && !modelManager.isBusy()) {
+                try {
+                    val mig = modelManager.migratePrivateModelsToShared()
+                    migratedCount = mig.migratedCount
+                    cleanedCount = mig.cleanedCount
+                } catch (_: Exception) {
+                    // Permission grant itself still succeeds; user can retry migration manually
+                }
+            }
+            val res = JSObject()
+            res.put("granted", granted)
+            res.put("openedSettings", openedSettings)
+            res.put("migratedCount", migratedCount)
+            res.put("cleanedCount", cleanedCount)
+            res.put("state", modelManager.getState())
+            call.resolve(res)
+        }
+    }
+
+    @PluginMethod
+    fun migrateModelsToShared(call: PluginCall) {
+        downloadExecutor.execute {
+            try {
+                val mig = modelManager.migratePrivateModelsToShared()
+                val res = JSObject()
+                res.put("migratedCount", mig.migratedCount)
+                res.put("cleanedCount", mig.cleanedCount)
+                res.put("state", mig.state)
+                call.resolve(res)
+            } catch (e: Exception) {
+                call.reject(e.message ?: "迁移模型失败")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun importModelsFromFolder(call: PluginCall) {
+        if (modelManager.isBusy()) {
+            call.reject("模型正在下载或迁移中，请稍候")
+            return
+        }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(call, intent, "pickModelFolderCallback")
+    }
+
+    @ActivityCallback
+    private fun pickModelFolderCallback(call: PluginCall, result: ActivityResult) {
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) {
+            val res = JSObject()
+            res.put("canceled", true)
+            res.put("importedCount", 0)
+            res.put("skippedCount", 0)
+            res.put("state", modelManager.getState())
+            call.resolve(res)
+            return
+        }
+        downloadExecutor.execute {
+            try {
+                val imported = modelManager.importModelsFromTreeUri(uri)
+                val res = JSObject()
+                res.put("canceled", false)
+                res.put("importedCount", imported.importedCount)
+                res.put("skippedCount", imported.skippedCount)
+                res.put("state", imported.state)
+                call.resolve(res)
+            } catch (e: Exception) {
+                call.reject(e.message ?: "导入模型失败")
+            }
         }
     }
 

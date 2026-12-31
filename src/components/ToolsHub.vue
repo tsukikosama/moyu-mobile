@@ -60,7 +60,7 @@ function handleTap(mod: MobileModule) {
   <section class="hub-page">
     <div class="hub-intro">
       <h1>工具箱</h1>
-      <p class="subtitle">模块化拓展架构，新能力注册后自动呈现于此</p>
+      <p class="subtitle">常用离线工具与桌面协同能力</p>
     </div>
 
     <div v-if="!online && !tipsStore.isDismissed('tools.offline-banner')" class="offline-banner">
@@ -102,25 +102,27 @@ function handleTap(mod: MobileModule) {
         <h2>可用模块</h2>
         <span class="hub-count">{{ readyModules.length }}</span>
       </div>
-      <div class="bento-grid">
+      <div class="tool-list">
         <button
           v-for="mod in readyModules"
           :key="mod.id"
           type="button"
-          class="bento-card ready"
+          class="tool-row"
           @click="handleTap(mod)"
         >
-          <div class="bento-top">
-            <span class="bento-icon active">
-              <AppIcon :name="mod.icon" :size="20" />
-            </span>
-            <span class="module-badge" :class="{ ready: online || !needsDesktop(mod) }">
-              {{ !online && needsDesktop(mod) ? '需连接电脑' : mod.badge || '可用' }}
-            </span>
+          <span class="tool-row-icon">
+            <AppIcon :name="mod.icon" :size="22" />
+          </span>
+          <div class="tool-row-body">
+            <div class="tool-row-head">
+              <strong>{{ mod.name }}</strong>
+              <span class="module-badge" :class="{ ready: online || !needsDesktop(mod) }">
+                {{ !online && needsDesktop(mod) ? '需连接' : mod.badge || '可用' }}
+              </span>
+            </div>
+            <p>{{ mod.description }}</p>
           </div>
-          <strong>{{ mod.name }}</strong>
-          <p>{{ mod.description }}</p>
-          <span class="bento-cat">{{ categoryLabels[mod.category] }}</span>
+          <AppIcon name="chevron-right" :size="17" class="tool-row-arrow" />
         </button>
       </div>
     </div>
@@ -130,7 +132,7 @@ function handleTap(mod: MobileModule) {
         <h2>预留拓展位</h2>
         <span class="hub-count">{{ plannedModules.length }}</span>
       </div>
-      <div class="bento-grid">
+      <div class="bento-grid compact">
         <button
           v-for="mod in plannedModules"
           :key="mod.id"
@@ -140,7 +142,7 @@ function handleTap(mod: MobileModule) {
         >
           <div class="bento-top">
             <span class="bento-icon">
-              <AppIcon :name="mod.icon" :size="20" />
+              <AppIcon :name="mod.icon" :size="19" />
             </span>
             <span class="module-badge">{{ mod.badge || '预留' }}</span>
           </div>

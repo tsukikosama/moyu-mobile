@@ -1,10 +1,12 @@
 import { reactive } from 'vue'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+import { App } from '@capacitor/app'
 import {
   buildMeetingMarkdown,
   defaultSpeakerName,
   detectTextLang,
   speakerColorForId,
+  type MeetingFolderImportResult,
   type MeetingJobProgressEvent,
   type MeetingLiveCaptionEvent,
   type MeetingModelId,
@@ -18,6 +20,7 @@ import {
   type MeetingRecordingMeterEvent,
   type MeetingSegment,
   type MeetingSpeaker,
+  type MeetingStoragePermissionResult,
   type MeetingTranslateLang,
   type MeetingTranslateTarget
 } from '@/types/meeting'
@@ -28,6 +31,13 @@ interface MeetingAsrPlugin {
   downloadModels(options?: { modelIds?: MeetingModelId[] }): Promise<MeetingModelsState>
   cancelModelDownload(): Promise<void>
   deleteModels(options?: { modelIds?: MeetingModelId[] }): Promise<MeetingModelsState>
+  requestSharedStoragePermission(): Promise<MeetingStoragePermissionResult>
+  migrateModelsToShared(): Promise<{
+    migratedCount: number
+    cleanedCount: number
+    state: MeetingModelsState
+  }>
+  importModelsFromFolder(): Promise<MeetingFolderImportResult>
 
   checkMicPermission(): Promise<{ granted: boolean }>
   requestMicPermission(): Promise<{ granted: boolean }>
@@ -339,6 +349,10 @@ function createEmptyWaveform(): number[] {
 function defaultWebModelsState(): MeetingModelsState {
   return {
     dir: 'Android 手机本地私有目录',
+    sharedDir: 'Documents/MoyuAgent/meeting-models',
+    storageMode: 'private',
+    hasSharedStorageAccess: false,
+    hasPrivateModels: false,
     mirror: 'hf-mirror',
     readyForAsr: false,
     readyForDiarization: false,
@@ -945,6 +959,11 @@ export async function initMeetingAsr(): Promise<void> {
           meetingState.recordingPhase = 'idle'
           meetingState.recordingLevel = 0
         }
+      }),
+      App.addListener('appStateChange', ({ isActive }) => {
+        if (isActive && !meetingState.models?.downloading) {
+          void refreshModels().catch(() => {})
+        }
       })
     ])
     listeners = handles
@@ -1009,6 +1028,43 @@ export async function cancelModelDownload(): Promise<void> {
 export async function deleteModels(modelIds?: MeetingModelId[]): Promise<void> {
   if (!isMeetingNative) return
   meetingState.models = await MeetingAsr.deleteModels(modelIds ? { modelIds } : undefined)
+}
+
+export async function requestSharedStoragePermission(): Promise<MeetingStoragePermissionResult> {
+  if (!isMeetingNative) {
+    const state = meetingState.models ?? defaultWebModelsState()
+    return { granted: false, openedSettings: false, migratedCount: 0, cleanedCount: 0, state }
+  }
+  const res = await MeetingAsr.requestSharedStoragePermission()
+  meetingState.models = res.state
+  if (res.state.readyForDiarization && !meetingState.prefs.enableDiarization) {
+    updateMeetingPrefs({ enableDiarization: true })
+  }
+  return res
+}
+
+export async function migrateModelsToShared(): Promise<{
+  migratedCount: number
+  cleanedCount: number
+}> {
+  if (!isMeetingNative) {
+    throw new Error('请在 Android 客户端中迁移模型')
+  }
+  const res = await MeetingAsr.migrateModelsToShared()
+  meetingState.models = res.state
+  return { migratedCount: res.migratedCount, cleanedCount: res.cleanedCount }
+}
+
+export async function importModelsFromFolder(): Promise<MeetingFolderImportResult> {
+  if (!isMeetingNative) {
+    throw new Error('请在 Android 客户端中导入本地模型')
+  }
+  const res = await MeetingAsr.importModelsFromFolder()
+  meetingState.models = res.state
+  if (res.state.readyForDiarization && !meetingState.prefs.enableDiarization) {
+    updateMeetingPrefs({ enableDiarization: true })
+  }
+  return res
 }
 
 export async function startRecording(): Promise<MeetingRecord> {
@@ -1395,7 +1451,7 @@ export async function startVoiceDictation(options: {
       return {
         ok: false,
         reason: 'need-model',
-        message: '离线语音输入需要先下载基础识别模型（约 230 MB）'
+        message: '离线语音输入需要语音模型（如此前已下载，可在弹窗中授权直接复用）'
       }
     }
 

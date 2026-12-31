@@ -16,13 +16,34 @@ export interface MeetingModelItemStatus {
   files: string[]
 }
 
+export type MeetingModelStorageMode = 'shared' | 'private'
+
 export interface MeetingModelsState {
   dir: string
+  sharedDir?: string
+  storageMode?: MeetingModelStorageMode
+  hasSharedStorageAccess?: boolean
+  hasPrivateModels?: boolean
   mirror: MeetingModelMirror
   readyForAsr: boolean
   readyForDiarization: boolean
   downloading: boolean
   items: MeetingModelItemStatus[]
+}
+
+export interface MeetingStoragePermissionResult {
+  granted: boolean
+  openedSettings: boolean
+  migratedCount: number
+  cleanedCount?: number
+  state: MeetingModelsState
+}
+
+export interface MeetingFolderImportResult {
+  canceled: boolean
+  importedCount: number
+  skippedCount?: number
+  state: MeetingModelsState
 }
 
 export interface MeetingModelProgressEvent {

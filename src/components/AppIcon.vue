@@ -44,6 +44,7 @@ export type IconName =
   | 'type'
   | 'pin'
   | 'clipboard'
+  | 'more'
 
 withDefaults(
   defineProps<{
@@ -269,6 +270,11 @@ withDefaults(
       <path d="M16 4.5h2a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2h2" />
       <line x1="8" y1="11.5" x2="16" y2="11.5" />
       <line x1="8" y1="15.5" x2="13" y2="15.5" />
+    </template>
+    <template v-else-if="name === 'more'">
+      <circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none" />
     </template>
   </svg>
 </template>
