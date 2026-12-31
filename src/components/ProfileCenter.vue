@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { SavedHost } from '@/types/protocol'
 import { hostStore } from '@/services/hostStore'
+import { tipsStore } from '@/services/tipsStore'
 import { applyTheme, themeMode, type ThemeMode } from '@/services/themeStore'
 import { checkForUpdates, CURRENT_BUILD, CURRENT_VERSION, updateState } from '@/services/updater'
 import { connectWithHost, disconnect, reconnectNow, wsClient } from '@/services/wsClient'
@@ -35,8 +36,17 @@ const statusBadgeText = computed(() => {
 })
 
 function handleConnectHost(host: SavedHost) {
-  connectWithHost(host)
+  if (!connectWithHost(host)) {
+    emit('toast', '该电脑授权已失效，请重新配对')
+    emit('goConnect')
+    return
+  }
   emit('toast', `正在连接 ${host.name}…`)
+}
+
+function handleRestoreTips() {
+  tipsStore.restoreAll()
+  emit('toast', '已恢复全部提示')
 }
 
 const themeOptions: { id: ThemeMode; label: string; icon: IconName }[] = [
@@ -176,7 +186,10 @@ async function handleCheckUpdate() {
             <AppIcon name="laptop" :size="18" />
           </span>
           <div class="host-meta">
-            <strong>{{ h.name }}</strong>
+            <div class="host-name-row">
+              <strong>{{ h.name }}</strong>
+              <span v-if="h.authExpired || !h.token" class="status-badge expired">需重配</span>
+            </div>
             <small>{{ h.url }}</small>
           </div>
           <AppIcon name="chevron-right" :size="16" class="connect-arrow muted" />
@@ -205,9 +218,12 @@ async function handleCheckUpdate() {
     </div>
 
     <!-- Companion desktop guide -->
-    <div class="hub-group">
+    <div v-if="!tipsStore.isDismissed('profile.companion-guide')" class="hub-group">
       <div class="hub-group-head">
         <h2>使用说明</h2>
+        <button type="button" class="dismiss-btn" aria-label="关闭使用说明" @click="tipsStore.dismiss('profile.companion-guide')">
+          <AppIcon name="close" :size="14" />
+        </button>
       </div>
       <div class="card companion-card">
         <div class="companion-head">
@@ -253,6 +269,12 @@ async function handleCheckUpdate() {
         >
           <span v-if="updateState.available" class="update-dot"></span>
           <span>{{ updateState.checking ? '检查中…' : updateState.available ? '发现新版本' : '检查更新' }}</span>
+        </button>
+      </div>
+      <div v-if="tipsStore.dismissedCount > 0" class="setting-row">
+        <span class="setting-label">界面提示</span>
+        <button type="button" class="update-check-btn" @click="handleRestoreTips">
+          恢复已关闭提示 ({{ tipsStore.dismissedCount }})
         </button>
       </div>
       <div class="setting-row">

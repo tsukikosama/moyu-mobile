@@ -1,6 +1,7 @@
 import type { Component } from 'vue'
 import type { IconName } from '@/components/AppIcon.vue'
 import MeetingNotes from './MeetingNotes.vue'
+import IdeaVault from './IdeaVault.vue'
 
 export type ModuleCategory = 'ai' | 'productivity' | 'system' | 'fun'
 
@@ -15,6 +16,8 @@ export interface MobileModule {
   requiresCapability?: string
   /** Whether the module requires an active desktop connection. Defaults to true when `requiresCapability` is set. */
   requiresConnection?: boolean
+  /** Optional capability used when offline-first modules sync with desktop when connected. */
+  syncCapability?: string
   /** Built-in tab target, when the module lives in a primary tab */
   tab?: 'workbench'
   /** Standalone Vue component rendered when opened from ToolsHub */
@@ -59,12 +62,15 @@ export const mobileModules: MobileModule[] = [
   },
   {
     id: 'idea-vault',
-    name: '灵感速记',
-    description: '随时记录闪念与待办，自动同步至桌面端',
+    name: '随心记',
+    description: '随时记录闪念与待办，支持离线语音速记与桌面端双向同步',
     category: 'productivity',
     icon: 'bulb',
-    status: 'planned',
-    badge: '预留拓展'
+    status: 'ready',
+    badge: '离线可用',
+    syncCapability: 'idea-vault',
+    requiresConnection: false,
+    component: IdeaVault
   },
   {
     id: 'system-monitor',

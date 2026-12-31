@@ -33,6 +33,7 @@ import ProfileCenter from '@/components/ProfileCenter.vue'
 import UpdateModal from '@/components/UpdateModal.vue'
 import MeetingModelSheet from '@/modules/MeetingModelSheet.vue'
 import { meetingState } from '@/services/meetingStore'
+import { initIdeaSync } from '@/services/ideaStore'
 import { checkForUpdates, dismissUpdate, updateState } from '@/services/updater'
 
 const activeTab = ref<AppTab>('workbench')
@@ -181,6 +182,23 @@ function handleSwitchHost() {
 
 function handlePrefill(text: string) {
   messageText.value = text
+}
+
+function handleModuleTopBack() {
+  if (activeModuleRef.value?.handleBack?.()) return
+  activeModule.value = null
+}
+
+function handleSendToWorkbench(content: string) {
+  if (!online.value || !state.value) {
+    showToast('请先连接电脑端后再发送到 Agent 工作台')
+    return
+  }
+  activeModule.value = null
+  activeTab.value = 'workbench'
+  selectSession('')
+  messageText.value = content
+  showToast('已填入 Agent 工作台草稿')
 }
 
 function handleSubmit() {
@@ -339,8 +357,9 @@ function handleBackButton() {
 }
 
 onMounted(() => {
+  initIdeaSync()
   const last = hostStore.activeHost.value ?? hostStore.hosts[0]
-  if (last) {
+  if (last && last.token && !last.authExpired) {
     connectWithHost(last)
   }
   if (Capacitor.isNativePlatform()) {
@@ -373,7 +392,7 @@ onBeforeUnmount(() => {
     <!-- Standalone Module View -->
     <template v-if="activeModule">
       <header class="topbar">
-        <button type="button" class="icon-btn" aria-label="返回" @click="activeModule = null">
+        <button type="button" class="icon-btn" aria-label="返回" @click="handleModuleTopBack">
           <AppIcon name="arrow-left" />
         </button>
         <div
@@ -382,7 +401,21 @@ onBeforeUnmount(() => {
           @click="activeModule.requiresConnection !== false && !online && reconnectNow()"
         >
           <strong>{{ activeModule.name }}</strong>
-          <span v-if="activeModule.requiresConnection === false" class="topbar-status">
+          <span v-if="activeModule.requiresConnection === false && activeModule.syncCapability" class="topbar-status">
+            <template v-if="online && wsClient.capabilities.includes(activeModule.syncCapability)">
+              <span class="status-dot online"></span>
+              已同步桌面
+            </template>
+            <template v-else-if="online">
+              <span class="status-dot"></span>
+              本地离线（桌面端待更新）
+            </template>
+            <template v-else>
+              <span class="status-dot online"></span>
+              离线可用
+            </template>
+          </span>
+          <span v-else-if="activeModule.requiresConnection === false" class="topbar-status">
             <span class="status-dot online"></span>
             离线可用
           </span>
@@ -394,7 +427,13 @@ onBeforeUnmount(() => {
         <span class="icon-spacer"></span>
       </header>
       <main class="thread-scroll">
-        <component :is="activeModule.component" ref="activeModuleRef" @toast="showToast" />
+        <component
+          :is="activeModule.component"
+          ref="activeModuleRef"
+          @toast="showToast"
+          @open-model-sheet="voiceModelSheetOpen = true"
+          @send-to-workbench="handleSendToWorkbench"
+        />
       </main>
     </template>
 
@@ -545,6 +584,7 @@ onBeforeUnmount(() => {
           @submit="handleSubmit"
           @toast="showToast"
           @open-model-sheet="voiceModelSheetOpen = true"
+          @dismiss-error="wsClient.error = ''"
         />
       </template>
     </template>
@@ -560,7 +600,7 @@ onBeforeUnmount(() => {
     />
 
     <Transition name="toast">
-      <div v-if="toastMsg" class="toast" role="status">{{ toastMsg }}</div>
+      <div v-if="toastMsg" class="toast" role="status" @click="toastMsg = ''">{{ toastMsg }}</div>
     </Transition>
   </div>
 </template>

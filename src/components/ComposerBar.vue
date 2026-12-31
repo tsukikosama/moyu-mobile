@@ -34,6 +34,7 @@ const emit = defineEmits<{
   submit: []
   toast: [message: string]
   'open-model-sheet': []
+  dismissError: []
 }>()
 
 const textareaRef = ref<HTMLTextAreaElement>()
@@ -190,7 +191,12 @@ defineExpose({ handleBack })
 
 <template>
   <footer class="composer-wrap">
-    <p v-if="error" role="alert" class="composer-error">{{ error }}</p>
+    <div v-if="error" role="alert" class="composer-error">
+      <span>{{ error }}</span>
+      <button type="button" class="dismiss-btn" aria-label="关闭错误提示" @click="emit('dismissError')">
+        <AppIcon name="close" :size="14" />
+      </button>
+    </div>
     <p v-if="locked" class="locked-note">{{ lockedLabel }}</p>
     <form v-else class="composer-form" @submit.prevent="onSubmit">
       <div v-if="showRolePicker" class="role-row">

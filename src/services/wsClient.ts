@@ -24,17 +24,12 @@ function wsUrlFromHttp(httpUrl: string): string {
   return `${proto}//${parsed.host}/ws`
 }
 
-function defaultDeviceName(): string {
-  const platform = Capacitor.getPlatform()
-  if (platform === 'android') return 'Android 手机'
-  if (platform === 'ios') return 'iPhone'
-  return '移动浏览器'
-}
-
 export interface PingResult {
   ok: boolean
+  hostId?: string
   hostName?: string
   url?: string
+  urls?: string[]
   version?: number
 }
 
@@ -54,8 +49,12 @@ export async function pingServer(rawUrl: string): Promise<PingResult> {
     if (data?.ok) {
       return {
         ok: true,
+        hostId: typeof data.hostId === 'string' && data.hostId ? data.hostId : undefined,
         hostName: typeof data.hostName === 'string' ? data.hostName : undefined,
         url: typeof data.url === 'string' ? data.url : url,
+        urls: Array.isArray(data.urls)
+          ? data.urls.filter((u: unknown): u is string => typeof u === 'string' && Boolean(u))
+          : undefined,
         version: typeof data.version === 'number' ? data.version : 1
       }
     }
@@ -69,8 +68,11 @@ export async function pingServer(rawUrl: string): Promise<PingResult> {
 
 export const wsClient = reactive({
   status: 'idle' as ConnectionStatus,
+  hostId: '',
   hostUrl: '',
   hostName: '',
+  connectingHostId: '',
+  connectingHostName: '',
   capabilities: [] as string[],
   pendingDeviceId: '',
   notice: '',
@@ -140,6 +142,9 @@ let retryAttempt = 0
 let intentionalClose = false
 let currentPairKey = ''
 let currentToken = ''
+let currentHostId = ''
+let candidateUrls: string[] = []
+let candidateIdx = 0
 let watchedJobId = ''
 let lifecycleBound = false
 let appActive = typeof document === 'undefined' ? true : !document.hidden
@@ -195,11 +200,16 @@ function scheduleRetry(url: string) {
     wsClient.notice = '连接已暂停，返回应用后自动重连…'
     return
   }
+  let targetUrl = url
+  if (candidateUrls.length > 1) {
+    candidateIdx = (candidateIdx + 1) % candidateUrls.length
+    targetUrl = candidateUrls[candidateIdx]
+  }
   retryAttempt = Math.min(retryAttempt + 1, 4)
   const delay = Math.min(2000 * Math.pow(1.6, retryAttempt - 1), 8000)
   wsClient.status = 'reconnecting'
   wsClient.notice = `连接中断，${Math.round(delay / 1000)} 秒后自动重连…`
-  retryTimer = window.setTimeout(() => openSocket(url, '', currentToken), delay)
+  retryTimer = window.setTimeout(() => openSocket(targetUrl, '', currentToken), delay)
 }
 
 function sendPing(timeoutMs: number) {
@@ -324,11 +334,14 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       JSON.stringify({
         type: currentPairKey ? 'pair' : 'auth',
         key: currentPairKey || currentToken,
-        name: defaultDeviceName(),
+        name: hostStore.getDeviceName(),
+        clientId: hostStore.getClientId(),
         platform: Capacitor.getPlatform()
       })
     )
   }
+
+  let authedOnThisSocket = false
 
   ws.onmessage = (event) => {
     if (socket !== ws) return
@@ -357,25 +370,41 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
     }
     if (msg.type === 'state') {
       clearConnectTimer()
+      authedOnThisSocket = true
       const wasOffline = wsClient.status !== 'connected'
       retryAttempt = 0
       currentPairKey = ''
       wsClient.status = 'connected'
       wsClient.pendingDeviceId = ''
       wsClient.notice = ''
+      if (typeof msg.hostId === 'string' && msg.hostId) {
+        currentHostId = msg.hostId
+        wsClient.hostId = msg.hostId
+      }
       if (typeof msg.hostName === 'string' && msg.hostName) {
         wsClient.hostName = msg.hostName
       }
       if (Array.isArray(msg.capabilities)) {
         wsClient.capabilities = msg.capabilities.filter((c): c is string => typeof c === 'string')
       }
-      if (typeof msg.token === 'string' && msg.token) {
-        currentToken = msg.token
-        hostStore.upsertHost({
+      const msgUrls = Array.isArray(msg.urls)
+        ? msg.urls.filter((u: unknown): u is string => typeof u === 'string' && Boolean(u))
+        : undefined
+      const tokenToSave = typeof msg.token === 'string' && msg.token ? msg.token : currentToken
+      if (tokenToSave) {
+        currentToken = tokenToSave
+        const saved = hostStore.upsertHost({
           url,
-          token: msg.token,
-          name: wsClient.hostName || undefined
+          token: tokenToSave,
+          name: wsClient.hostName || undefined,
+          hostId: wsClient.hostId || undefined,
+          urls: msgUrls,
+          deviceId: typeof msg.deviceId === 'string' && msg.deviceId ? msg.deviceId : undefined
         })
+        wsClient.connectingHostId = saved.id
+        wsClient.connectingHostName = saved.name
+        candidateUrls = saved.urls?.length ? [...saved.urls] : [url]
+        candidateIdx = Math.max(0, candidateUrls.indexOf(url))
       }
       wsClient.appState = msg.state as MobileState
       wsClient.detail =
@@ -433,17 +462,32 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       if (currentToken) scheduleRetry(url)
       return
     }
-    if (event.code === 4001 || (!currentToken && !currentPairKey)) {
-      if (event.code === 4001 && currentToken) {
-        hostStore.invalidateToken(url)
-      }
+    if (event.code === 4003 || (event.code === 4001 && currentToken && !authedOnThisSocket)) {
+      hostStore.invalidateToken(url, currentHostId || undefined)
       currentToken = ''
       currentPairKey = ''
+      currentHostId = ''
+      candidateUrls = []
+      candidateIdx = 0
+      wsClient.connectingHostId = ''
+      wsClient.connectingHostName = ''
       wsClient.pendingDeviceId = ''
       wsClient.appState = undefined
       wsClient.detail = undefined
       wsClient.status = 'error'
-      wsClient.error = wsClient.error || '授权已失效或配对码已过期，请重新扫码或输入配对码。'
+      wsClient.error = wsClient.error || '授权已失效或已被电脑端撤销，请重新配对。'
+      return
+    }
+    if ((event.code === 4001 && currentPairKey) || (!currentToken && !currentPairKey)) {
+      currentToken = ''
+      currentPairKey = ''
+      wsClient.connectingHostId = ''
+      wsClient.connectingHostName = ''
+      wsClient.pendingDeviceId = ''
+      wsClient.appState = undefined
+      wsClient.detail = undefined
+      wsClient.status = 'error'
+      wsClient.error = wsClient.error || '配对码无效或已过期，请在电脑端刷新后重试。'
       return
     }
     scheduleRetry(url)
@@ -457,19 +501,55 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
 export function connectWithPair(rawUrl: string, pairKey: string) {
   retryAttempt = 0
   watchedJobId = ''
+  currentHostId = ''
+  candidateUrls = [normalizeServerUrl(rawUrl)]
+  candidateIdx = 0
+  wsClient.connectingHostId = ''
+  wsClient.connectingHostName = ''
   wsClient.appState = undefined
   wsClient.detail = undefined
   openSocket(rawUrl, pairKey.trim().replace(/\s+/g, ''), '')
 }
 
-export function connectWithHost(host: SavedHost) {
+export function connectWithHost(host: SavedHost): boolean {
+  if (!host.token || host.authExpired) {
+    return false
+  }
   retryAttempt = 0
   watchedJobId = ''
+  currentHostId = host.hostId ?? ''
+  candidateUrls = Array.from(new Set([host.url, ...(host.urls ?? [])].map(normalizeServerUrl).filter(Boolean)))
+  candidateIdx = 0
+  wsClient.hostId = host.hostId ?? ''
   wsClient.hostName = host.name
+  wsClient.connectingHostId = host.id
+  wsClient.connectingHostName = host.name
   wsClient.appState = undefined
   wsClient.detail = undefined
   hostStore.setActiveHost(host.id)
   openSocket(host.url, '', host.token)
+  return true
+}
+
+export function connectDirectToUrl(rawUrl: string, host: SavedHost): boolean {
+  if (!host.token || host.authExpired) {
+    return false
+  }
+  const normalized = normalizeServerUrl(rawUrl)
+  retryAttempt = 0
+  watchedJobId = ''
+  currentHostId = host.hostId ?? ''
+  candidateUrls = Array.from(new Set([normalized, host.url, ...(host.urls ?? [])].map(normalizeServerUrl).filter(Boolean)))
+  candidateIdx = 0
+  wsClient.hostId = host.hostId ?? ''
+  wsClient.hostName = host.name
+  wsClient.connectingHostId = host.id
+  wsClient.connectingHostName = host.name
+  wsClient.appState = undefined
+  wsClient.detail = undefined
+  hostStore.setActiveHost(host.id)
+  openSocket(normalized, '', host.token)
+  return true
 }
 
 export function disconnect() {
@@ -482,8 +562,14 @@ export function disconnect() {
   }
   currentPairKey = ''
   currentToken = ''
+  currentHostId = ''
+  candidateUrls = []
+  candidateIdx = 0
   watchedJobId = ''
   wsClient.status = 'idle'
+  wsClient.hostId = ''
+  wsClient.connectingHostId = ''
+  wsClient.connectingHostName = ''
   wsClient.capabilities = []
   wsClient.pendingDeviceId = ''
   wsClient.notice = ''

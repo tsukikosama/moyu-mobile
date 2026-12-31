@@ -42,6 +42,8 @@ export type IconName =
   | 'waveform'
   | 'locate'
   | 'type'
+  | 'pin'
+  | 'clipboard'
 
 withDefaults(
   defineProps<{
@@ -257,6 +259,16 @@ withDefaults(
       <polyline points="4 7 4 4 20 4 20 7" />
       <line x1="9" y1="20" x2="15" y2="20" />
       <line x1="12" y1="4" x2="12" y2="20" />
+    </template>
+    <template v-else-if="name === 'pin'">
+      <path d="M12 17v5" />
+      <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1Z" />
+    </template>
+    <template v-else-if="name === 'clipboard'">
+      <rect x="8" y="2.5" width="8" height="4" rx="1" />
+      <path d="M16 4.5h2a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2h2" />
+      <line x1="8" y1="11.5" x2="16" y2="11.5" />
+      <line x1="8" y1="15.5" x2="13" y2="15.5" />
     </template>
   </svg>
 </template>

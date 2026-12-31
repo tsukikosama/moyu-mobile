@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import jsQR from 'jsqr'
 import { hostStore, normalizeServerUrl } from '@/services/hostStore'
-import { connectWithHost, connectWithPair, disconnect, pingServer, reconnectNow, wsClient } from '@/services/wsClient'
+import { tipsStore } from '@/services/tipsStore'
+import {
+  connectDirectToUrl,
+  connectWithHost,
+  connectWithPair,
+  disconnect,
+  pingServer,
+  reconnectNow,
+  wsClient
+} from '@/services/wsClient'
 import { nativeScanQr, parsePairPayload } from '@/services/scanner'
 import type { SavedHost } from '@/types/protocol'
 import AppIcon from './AppIcon.vue'
@@ -15,15 +24,56 @@ const codeInput = ref('')
 const checking = ref(false)
 const pingStatus = ref<'idle' | 'ok' | 'fail'>('idle')
 const pingHostName = ref('')
+const pingHostId = ref('')
 const formError = ref('')
 const hostOnlineMap = ref<Record<string, boolean>>({})
 const editingId = ref('')
 const editingName = ref('')
+const editingUrl = ref('')
 
 const videoRef = ref<HTMLVideoElement>()
 const canvasRef = ref<HTMLCanvasElement>()
 let stream: MediaStream | undefined
 let scanRaf = 0
+
+const isConnecting = computed(
+  () => wsClient.status === 'connecting' || wsClient.status === 'reconnecting'
+)
+
+const matchedSavedHost = computed<SavedHost | undefined>(() => {
+  const raw = hostInput.value.trim()
+  const normalized = raw ? normalizeServerUrl(raw) : ''
+  const hit = hostStore.findMatchingHost(normalized, pingHostId.value || undefined)
+  return hit && hit.token && !hit.authExpired ? hit : undefined
+})
+
+function formatLastConnected(ts: number) {
+  if (!ts) return ''
+  const diff = Date.now() - ts
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
+  return new Date(ts).toLocaleDateString([], { month: 'numeric', day: 'numeric' })
+}
+
+function hostBadgeText(h: SavedHost) {
+  if (isConnecting.value && wsClient.connectingHostId === h.id) {
+    return wsClient.status === 'reconnecting' ? '重连中' : '连接中'
+  }
+  if (h.authExpired || !h.token) return '需重新配对'
+  return hostOnlineMap.value[h.id] ? '在线' : '离线'
+}
+
+function hostBadgeClass(h: SavedHost) {
+  if (isConnecting.value && wsClient.connectingHostId === h.id) return 'pending'
+  if (h.authExpired || !h.token) return 'expired'
+  return hostOnlineMap.value[h.id] ? 'online' : ''
+}
+
+function dismissError() {
+  formError.value = ''
+  wsClient.error = ''
+}
 
 async function refreshHostPings() {
   const hosts = hostStore.hosts
@@ -117,6 +167,28 @@ function closeSubMode() {
   stopWebScan()
   mode.value = 'home'
   formError.value = ''
+  pingHostId.value = ''
+}
+
+function handleSelectHost(h: SavedHost) {
+  dismissError()
+  if (!connectWithHost(h)) {
+    hostInput.value = h.url
+    codeInput.value = ''
+    pingStatus.value = 'idle'
+    pingHostId.value = ''
+    mode.value = 'manual'
+    emit('toast', '该电脑授权已失效，请输入新的 6 位配对码')
+  }
+}
+
+function handleDirectConnectFromManual() {
+  const matched = matchedSavedHost.value
+  const url = normalizeServerUrl(hostInput.value) || matched?.url || ''
+  if (!matched || !url) return
+  formError.value = ''
+  mode.value = 'home'
+  connectDirectToUrl(url, matched)
 }
 
 async function checkHost() {
@@ -127,12 +199,14 @@ async function checkHost() {
   }
   checking.value = true
   pingStatus.value = 'idle'
+  pingHostId.value = ''
   formError.value = ''
   const res = await pingServer(url)
   checking.value = false
   if (res.ok) {
     pingStatus.value = 'ok'
     pingHostName.value = res.hostName ?? ''
+    pingHostId.value = res.hostId ?? ''
     hostInput.value = url
   } else {
     pingStatus.value = 'fail'
@@ -154,21 +228,32 @@ function submitManual() {
     formError.value = '请输入电脑地址，例如 192.168.1.10'
     return
   }
+  if (!code && matchedSavedHost.value) {
+    mode.value = 'home'
+    connectDirectToUrl(url, matchedSavedHost.value)
+    return
+  }
   if (!code) {
     formError.value = '请输入电脑端显示的 6 位配对码'
     return
   }
+  mode.value = 'home'
   connectWithPair(url, code)
 }
 
 function startRename(host: SavedHost) {
   editingId.value = host.id
   editingName.value = host.name
+  editingUrl.value = host.url
 }
 
 function saveRename(id: string) {
   hostStore.renameHost(id, editingName.value)
+  if (editingUrl.value.trim()) {
+    hostStore.updateHostUrl(id, editingUrl.value)
+  }
   editingId.value = ''
+  void refreshHostPings()
 }
 
 function removeHost(host: SavedHost) {
@@ -180,6 +265,7 @@ function openManual() {
   mode.value = 'manual'
   formError.value = ''
   pingStatus.value = 'idle'
+  pingHostId.value = ''
 }
 
 function handleBack(): boolean {
@@ -231,22 +317,6 @@ onBeforeUnmount(() => {
       <button type="button" class="btn btn-ghost btn-block" @click="disconnect()">取消配对</button>
     </section>
 
-    <!-- Connecting / Reconnecting -->
-    <section v-else-if="wsClient.status === 'connecting' || wsClient.status === 'reconnecting'" class="card state-card">
-      <div class="spinner"></div>
-      <div class="state-title">{{ wsClient.status === 'reconnecting' ? '正在重新连接' : '正在连接电脑' }}</div>
-      <p class="hint">{{ wsClient.notice || '请稍候…' }}</p>
-      <button
-        v-if="wsClient.status === 'reconnecting'"
-        type="button"
-        class="btn btn-primary btn-block"
-        @click="reconnectNow()"
-      >
-        立即重连
-      </button>
-      <button type="button" class="btn btn-ghost btn-block" @click="disconnect()">取消</button>
-    </section>
-
     <!-- Web QR scanner fallback -->
     <section v-else-if="mode === 'webscan'" class="card scan-card">
       <div class="card-head">
@@ -264,7 +334,7 @@ onBeforeUnmount(() => {
     <!-- Manual pair form -->
     <section v-else-if="mode === 'manual'" class="card form-card">
       <div class="card-head">
-        <h2>手动配对</h2>
+        <h2>手动连接 / 配对</h2>
         <button type="button" class="icon-btn" aria-label="返回" @click="closeSubMode">
           <AppIcon name="close" />
         </button>
@@ -280,7 +350,7 @@ onBeforeUnmount(() => {
               autocomplete="off"
               autocapitalize="off"
               placeholder="例如 192.168.1.10"
-              @input="pingStatus = 'idle'"
+              @input="pingStatus = 'idle'; pingHostId = ''"
             />
             <button type="button" class="btn btn-soft ping-btn" :disabled="checking" @click="checkHost">
               {{ checking ? '检测中' : '测试' }}
@@ -291,8 +361,18 @@ onBeforeUnmount(() => {
           </small>
         </label>
 
+        <div v-if="matchedSavedHost" class="direct-connect-card">
+          <div class="direct-connect-copy">
+            <strong>已配对此电脑（{{ matchedSavedHost.name }}）</strong>
+            <small>无需配对码，可直接恢复连接</small>
+          </div>
+          <button type="button" class="btn btn-primary ping-btn" @click="handleDirectConnectFromManual">
+            直接连接
+          </button>
+        </div>
+
         <label class="field">
-          <span>6 位配对码</span>
+          <span>{{ matchedSavedHost ? '6 位配对码（可选，用于重新授权）' : '6 位配对码' }}</span>
           <input
             v-model="codeInput"
             type="text"
@@ -304,19 +384,113 @@ onBeforeUnmount(() => {
           />
         </label>
 
-        <p v-if="formError || wsClient.error" role="alert" class="alert-banner">
-          {{ formError || wsClient.error }}
-        </p>
+        <div v-if="formError || wsClient.error" role="alert" class="alert-banner">
+          <span>{{ formError || wsClient.error }}</span>
+          <button type="button" class="dismiss-btn" aria-label="关闭提示" @click="dismissError">
+            <AppIcon name="close" :size="14" />
+          </button>
+        </div>
 
-        <button type="submit" class="btn btn-primary btn-block">开始配对</button>
+        <button type="submit" class="btn btn-primary btn-block">
+          {{ matchedSavedHost && !codeInput.trim() ? '直接连接' : '开始配对' }}
+        </button>
       </form>
     </section>
 
     <!-- Home screen -->
     <template v-else>
-      <p v-if="wsClient.error || formError" role="alert" class="alert-banner">
-        {{ wsClient.error || formError }}
-      </p>
+      <!-- Inline non-blocking connecting / reconnecting banner -->
+      <div v-if="isConnecting" class="card connect-status-card">
+        <div class="spinner mini"></div>
+        <div class="connect-status-copy">
+          <strong>{{ wsClient.status === 'reconnecting' ? '正在重新连接' : '正在连接' }}{{ wsClient.connectingHostName ? ` · ${wsClient.connectingHostName}` : '' }}</strong>
+          <small>{{ wsClient.notice || wsClient.hostUrl || '请稍候…' }}</small>
+        </div>
+        <div class="connect-status-actions">
+          <button
+            v-if="wsClient.status === 'reconnecting'"
+            type="button"
+            class="btn btn-primary mini-action-btn"
+            @click="reconnectNow()"
+          >
+            重试
+          </button>
+          <button type="button" class="btn btn-ghost mini-action-btn" @click="disconnect()">
+            取消
+          </button>
+        </div>
+      </div>
+
+      <div v-if="wsClient.error || formError" role="alert" class="alert-banner">
+        <span>{{ wsClient.error || formError }}</span>
+        <button type="button" class="dismiss-btn" aria-label="关闭提示" @click="dismissError">
+          <AppIcon name="close" :size="14" />
+        </button>
+      </div>
+
+      <!-- Paired hosts prioritized for one-tap direct connect -->
+      <section v-if="hostStore.hosts.length" class="saved-section">
+        <div class="section-head">
+          <h2>已配对电脑 · 点按直连</h2>
+          <button type="button" class="text-btn icon-inline" @click="refreshHostPings">
+            <AppIcon name="refresh" :size="14" />
+            <span>刷新</span>
+          </button>
+        </div>
+
+        <div class="host-list">
+          <article
+            v-for="h in hostStore.hosts"
+            :key="h.id"
+            class="host-item"
+            :class="{ expired: h.authExpired || !h.token }"
+          >
+            <template v-if="editingId === h.id">
+              <div class="host-edit-stack">
+                <input v-model="editingName" type="text" maxlength="40" placeholder="电脑名称" @keyup.enter="saveRename(h.id)" />
+                <div class="input-row">
+                  <input v-model="editingUrl" type="text" inputmode="url" placeholder="IP 地址或 URL" @keyup.enter="saveRename(h.id)" />
+                  <button type="button" class="btn btn-primary ping-btn" @click="saveRename(h.id)">保存</button>
+                  <button type="button" class="btn btn-ghost ping-btn" @click="editingId = ''">取消</button>
+                </div>
+              </div>
+            </template>
+            <template v-else>
+              <button type="button" class="host-main" @click="handleSelectHost(h)">
+                <span class="host-avatar">
+                  <AppIcon name="laptop" :size="20" />
+                </span>
+                <div class="host-meta">
+                  <div class="host-name-row">
+                    <strong>{{ h.name }}</strong>
+                    <span class="status-badge" :class="hostBadgeClass(h)">
+                      {{ hostBadgeText(h) }}
+                    </span>
+                  </div>
+                  <small class="host-sub-meta">
+                    <span>{{ h.url }}</span>
+                    <template v-if="h.lastConnected">
+                      <span>·</span>
+                      <span>{{ formatLastConnected(h.lastConnected) }}</span>
+                    </template>
+                  </small>
+                </div>
+                <span class="host-direct-pill" :class="{ warn: h.authExpired || !h.token }">
+                  {{ h.authExpired || !h.token ? '重配' : '直连' }}
+                </span>
+              </button>
+              <div class="host-item-tools">
+                <button type="button" class="mini-icon-btn" aria-label="编辑" @click="startRename(h)">
+                  <AppIcon name="edit" :size="16" />
+                </button>
+                <button type="button" class="mini-icon-btn danger" aria-label="移除" @click="removeHost(h)">
+                  <AppIcon name="trash" :size="16" />
+                </button>
+              </div>
+            </template>
+          </article>
+        </div>
+      </section>
 
       <div class="connect-cards">
         <button type="button" class="connect-card primary" @click="startScan">
@@ -335,60 +509,18 @@ onBeforeUnmount(() => {
             <AppIcon name="keyboard" :size="22" />
           </span>
           <div class="connect-copy">
-            <strong>手动配对</strong>
-            <small>输入局域网 / Tailscale IP 与 6 位配对码</small>
+            <strong>手动连接 / 配对</strong>
+            <small>输入局域网 / Tailscale IP（已配对可直接连接）</small>
           </div>
           <AppIcon name="chevron-right" :size="18" class="connect-arrow muted" />
         </button>
       </div>
 
-      <section v-if="hostStore.hosts.length" class="saved-section">
-        <div class="section-head">
-          <h2>已配对电脑</h2>
-          <button type="button" class="text-btn icon-inline" @click="refreshHostPings">
-            <AppIcon name="refresh" :size="14" />
-            <span>刷新</span>
-          </button>
-        </div>
-
-        <div class="host-list">
-          <article v-for="h in hostStore.hosts" :key="h.id" class="host-item">
-            <template v-if="editingId === h.id">
-              <div class="input-row">
-                <input v-model="editingName" type="text" maxlength="40" @keyup.enter="saveRename(h.id)" />
-                <button type="button" class="btn btn-primary ping-btn" @click="saveRename(h.id)">保存</button>
-              </div>
-            </template>
-            <template v-else>
-              <button type="button" class="host-main" @click="connectWithHost(h)">
-                <span class="host-avatar">
-                  <AppIcon name="laptop" :size="20" />
-                </span>
-                <div class="host-meta">
-                  <div class="host-name-row">
-                    <strong>{{ h.name }}</strong>
-                    <span class="status-badge" :class="{ online: hostOnlineMap[h.id] }">
-                      {{ hostOnlineMap[h.id] ? '在线' : '离线' }}
-                    </span>
-                  </div>
-                  <small>{{ h.url }}</small>
-                </div>
-              </button>
-              <div class="host-item-tools">
-                <button type="button" class="mini-icon-btn" aria-label="重命名" @click="startRename(h)">
-                  <AppIcon name="edit" :size="16" />
-                </button>
-                <button type="button" class="mini-icon-btn danger" aria-label="移除" @click="removeHost(h)">
-                  <AppIcon name="trash" :size="16" />
-                </button>
-              </div>
-            </template>
-          </article>
-        </div>
-      </section>
-
-      <footer class="host-footer">
+      <footer v-if="!tipsStore.isDismissed('host.footer-path')" class="host-footer">
         <p>电脑端路径：Moyu App → Agent 工作台 → 手机访问</p>
+        <button type="button" class="dismiss-btn" aria-label="关闭提示" @click="tipsStore.dismiss('host.footer-path')">
+          <AppIcon name="close" :size="14" />
+        </button>
       </footer>
     </template>
   </div>

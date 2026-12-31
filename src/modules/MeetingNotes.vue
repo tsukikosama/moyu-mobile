@@ -33,6 +33,7 @@ import {
   updateMeetingSegment,
   updateMeetingTitle
 } from '@/services/meetingStore'
+import { tipsStore } from '@/services/tipsStore'
 import AppIcon from '@/components/AppIcon.vue'
 import MeetingModelSheet from './MeetingModelSheet.vue'
 
@@ -1165,7 +1166,7 @@ onBeforeUnmount(() => {
 
     <!-- 3. Home / Console + History View -->
     <template v-else>
-      <div v-if="!isMeetingNative" class="offline-banner">
+      <div v-if="!isMeetingNative && !tipsStore.isDismissed('meeting.web-only-banner')" class="offline-banner">
         <span class="offline-banner-icon">
           <AppIcon name="mic" :size="18" />
         </span>
@@ -1173,6 +1174,9 @@ onBeforeUnmount(() => {
           <strong>本地离线识别仅限 Android 客户端</strong>
           <small>当前为网页预览模式；安装 APK 后即可边说边出字并自动翻译</small>
         </div>
+        <button type="button" class="dismiss-btn" aria-label="关闭提示" @click="tipsStore.dismiss('meeting.web-only-banner')">
+          <AppIcon name="close" :size="14" />
+        </button>
       </div>
 
       <!-- Compact Model Bar (prominent only when missing ASR model) -->

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { MobileOption } from '@/types/protocol'
+import { tipsStore } from '@/services/tipsStore'
 import AppIcon from './AppIcon.vue'
 
 defineProps<{
@@ -111,9 +112,12 @@ const taskStarters = [
         </div>
       </template>
 
-      <div v-else class="task-note">
+      <div v-else-if="!tipsStore.isDismissed('session.task-note')" class="task-note">
         <AppIcon name="sparkle" :size="16" />
         <span>计划生成后，你可以在此批准、要求修改或验收。</span>
+        <button type="button" class="dismiss-btn" aria-label="关闭提示" @click="tipsStore.dismiss('session.task-note')">
+          <AppIcon name="close" :size="14" />
+        </button>
       </div>
     </div>
 

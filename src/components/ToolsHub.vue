@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { categoryLabels, mobileModules, type MobileModule } from '@/modules/registry'
+import { tipsStore } from '@/services/tipsStore'
 import { reconnectNow, wsClient } from '@/services/wsClient'
 import AppIcon from './AppIcon.vue'
 
@@ -62,7 +63,7 @@ function handleTap(mod: MobileModule) {
       <p class="subtitle">模块化拓展架构，新能力注册后自动呈现于此</p>
     </div>
 
-    <div v-if="!online" class="offline-banner">
+    <div v-if="!online && !tipsStore.isDismissed('tools.offline-banner')" class="offline-banner">
       <span class="offline-banner-icon">
         <AppIcon name="laptop" :size="18" />
       </span>
@@ -90,6 +91,9 @@ function handleTap(mod: MobileModule) {
       </button>
       <button v-else type="button" class="btn btn-soft offline-banner-btn" @click="emit('goConnect')">
         {{ connecting ? '查看进度' : '去连接' }}
+      </button>
+      <button type="button" class="dismiss-btn" aria-label="关闭提示" @click="tipsStore.dismiss('tools.offline-banner')">
+        <AppIcon name="close" :size="14" />
       </button>
     </div>
 
@@ -147,9 +151,12 @@ function handleTap(mod: MobileModule) {
       </div>
     </div>
 
-    <div class="hub-tip">
+    <div v-if="!tipsStore.isDismissed('tools.dev-tip')" class="hub-tip">
       <AppIcon name="link" :size="15" />
       <span>开发者只需在 <code>src/modules/registry.ts</code> 注册新模块，并通过消息总线收发事件即可快速扩展。</span>
+      <button type="button" class="dismiss-btn" aria-label="关闭提示" @click="tipsStore.dismiss('tools.dev-tip')">
+        <AppIcon name="close" :size="14" />
+      </button>
     </div>
   </section>
 </template>

@@ -108,10 +108,16 @@ export interface MobileDecide {
 
 export interface SavedHost {
   id: string
+  hostId?: string
   name: string
+  customName?: boolean
   url: string
+  urls?: string[]
   token: string
+  deviceId?: string
+  pairedAt?: number
   lastConnected: number
+  authExpired?: boolean
 }
 
 export function isPhaseRunning(phase?: Phase): boolean {

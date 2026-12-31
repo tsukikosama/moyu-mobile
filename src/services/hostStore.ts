@@ -1,8 +1,11 @@
 import { reactive, computed } from 'vue'
+import { Capacitor } from '@capacitor/core'
 import type { SavedHost } from '@/types/protocol'
 
 const STORAGE_KEY = 'moyu_mobile_hosts_v1'
 const ACTIVE_KEY = 'moyu_mobile_active_host_v1'
+const CLIENT_ID_KEY = 'moyu_mobile_client_id_v1'
+const DEVICE_NAME_KEY = 'moyu_mobile_device_name_v1'
 
 export function normalizeServerUrl(raw: string): string {
   let value = raw.trim().replace(/\/+$/, '')
@@ -24,6 +27,43 @@ export function normalizeServerUrl(raw: string): string {
   }
 }
 
+function defaultDeviceName(): string {
+  const platform = Capacitor.getPlatform()
+  if (platform === 'android') return 'Android 手机'
+  if (platform === 'ios') return 'iPhone'
+  return '移动浏览器'
+}
+
+function mergeUrls(primary: string, ...lists: Array<string[] | undefined>): string[] {
+  const out: string[] = []
+  const push = (u: string) => {
+    const normalized = normalizeServerUrl(u)
+    if (normalized && !out.includes(normalized)) out.push(normalized)
+  }
+  push(primary)
+  for (const list of lists) {
+    if (!list) continue
+    for (const item of list) push(item)
+  }
+  return out
+}
+
+function loadClientId(): string {
+  try {
+    const existing = localStorage.getItem(CLIENT_ID_KEY)
+    if (existing && existing.trim()) return existing.trim()
+  } catch {
+    // ignore
+  }
+  const generated = `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  try {
+    localStorage.setItem(CLIENT_ID_KEY, generated)
+  } catch {
+    // ignore
+  }
+  return generated
+}
+
 function loadHosts(): SavedHost[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
@@ -35,8 +75,7 @@ function loadHosts(): SavedHost[] {
         item &&
         typeof item.id === 'string' &&
         typeof item.url === 'string' &&
-        typeof item.token === 'string' &&
-        Boolean(item.token)
+        ((typeof item.token === 'string' && Boolean(item.token)) || item.authExpired === true)
     )
   } catch {
     return []
@@ -56,6 +95,8 @@ const state = reactive<{ hosts: SavedHost[]; activeId: string }>({
   activeId: loadActiveId()
 })
 
+let cachedClientId = ''
+
 function persist() {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state.hosts))
@@ -73,12 +114,55 @@ export const hostStore = {
     return state.activeId
   },
   activeHost: computed(() => state.hosts.find((h) => h.id === state.activeId)),
-  upsertHost(input: { url: string; token: string; name?: string }): SavedHost {
+  getClientId(): string {
+    if (!cachedClientId) cachedClientId = loadClientId()
+    return cachedClientId
+  },
+  getDeviceName(): string {
+    try {
+      const saved = localStorage.getItem(DEVICE_NAME_KEY)?.trim()
+      if (saved) return saved.slice(0, 40)
+    } catch {
+      // ignore
+    }
+    return defaultDeviceName()
+  },
+  setDeviceName(name: string) {
+    const trimmed = name.trim().slice(0, 40)
+    try {
+      if (trimmed) localStorage.setItem(DEVICE_NAME_KEY, trimmed)
+      else localStorage.removeItem(DEVICE_NAME_KEY)
+    } catch {
+      // ignore
+    }
+  },
+  findMatchingHost(rawUrl: string, hostId?: string): SavedHost | undefined {
+    const url = rawUrl ? normalizeServerUrl(rawUrl) : ''
+    if (hostId) {
+      const byId = state.hosts.find((h) => h.hostId && h.hostId === hostId)
+      if (byId) return byId
+    }
+    if (!url) return undefined
+    return state.hosts.find((h) => h.url === url || (Array.isArray(h.urls) && h.urls.includes(url)))
+  },
+  upsertHost(input: {
+    url: string
+    token: string
+    name?: string
+    hostId?: string
+    urls?: string[]
+    deviceId?: string
+  }): SavedHost {
     const url = normalizeServerUrl(input.url)
-    const existing = state.hosts.find((h) => h.url === url)
+    const existing = this.findMatchingHost(url, input.hostId)
     if (existing) {
+      existing.url = url
+      existing.urls = mergeUrls(url, input.urls, existing.urls)
       existing.token = input.token
-      if (input.name && input.name.trim()) {
+      existing.authExpired = false
+      if (input.hostId) existing.hostId = input.hostId
+      if (input.deviceId) existing.deviceId = input.deviceId
+      if (!existing.customName && input.name && input.name.trim()) {
         existing.name = input.name.trim().slice(0, 40)
       }
       existing.lastConnected = Date.now()
@@ -92,12 +176,18 @@ export const hostStore = {
     } catch {
       // keep url
     }
+    const now = Date.now()
     const created: SavedHost = {
-      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      ...(input.hostId ? { hostId: input.hostId } : {}),
       name: (input.name?.trim() || fallbackName).slice(0, 40),
       url,
+      urls: mergeUrls(url, input.urls),
       token: input.token,
-      lastConnected: Date.now()
+      ...(input.deviceId ? { deviceId: input.deviceId } : {}),
+      pairedAt: now,
+      lastConnected: now,
+      authExpired: false
     }
     state.hosts.push(created)
     state.activeId = created.id
@@ -110,6 +200,16 @@ export const hostStore = {
     const trimmed = name.trim().slice(0, 40)
     if (!trimmed) return
     host.name = trimmed
+    host.customName = true
+    persist()
+  },
+  updateHostUrl(id: string, newUrl: string) {
+    const host = state.hosts.find((h) => h.id === id)
+    if (!host) return
+    const normalized = normalizeServerUrl(newUrl)
+    if (!normalized) return
+    host.url = normalized
+    host.urls = mergeUrls(normalized, host.urls)
     persist()
   },
   removeHost(id: string) {
@@ -119,11 +219,11 @@ export const hostStore = {
     }
     persist()
   },
-  invalidateToken(url: string) {
-    const normalized = normalizeServerUrl(url)
-    const host = state.hosts.find((h) => h.url === normalized)
+  invalidateToken(url: string, hostId?: string) {
+    const host = this.findMatchingHost(url, hostId)
     if (host) {
-      state.hosts = state.hosts.filter((h) => h.id !== host.id)
+      host.token = ''
+      host.authExpired = true
       if (state.activeId === host.id) state.activeId = ''
       persist()
     }
