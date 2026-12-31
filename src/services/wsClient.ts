@@ -36,18 +36,45 @@ export interface PingResult {
 export async function pingServer(rawUrl: string): Promise<PingResult> {
   const url = normalizeServerUrl(rawUrl)
   if (!url) return { ok: false }
-  const controller = new AbortController()
-  const timer = window.setTimeout(() => controller.abort(), 4000)
+  const isNgrok = /ngrok/i.test(url)
+
+  const attempt = async (skipNgrokWarning: boolean): Promise<{ res?: Response; data?: any; nonJson?: boolean }> => {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), 4000)
+    try {
+      const headers: Record<string, string> = { Accept: 'application/json' }
+      if (skipNgrokWarning) {
+        headers['ngrok-skip-browser-warning'] = 'true'
+      }
+      const res = await fetch(`${url}/api/ping`, {
+        method: 'GET',
+        headers,
+        cache: 'no-store',
+        signal: controller.signal
+      })
+      if (!res.ok) return { res }
+      const contentType = res.headers.get('content-type') ?? ''
+      if (contentType && !/application\/json/i.test(contentType)) {
+        return { res, nonJson: true }
+      }
+      try {
+        const data = await res.json()
+        return { res, data }
+      } catch {
+        return { res, nonJson: true }
+      }
+    } finally {
+      window.clearTimeout(timer)
+    }
+  }
+
   try {
-    const res = await fetch(`${url}/api/ping`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-      signal: controller.signal
-    })
-    if (!res.ok) return { ok: false }
-    const data = await res.json()
-    if (data?.ok) {
+    let result = await attempt(isNgrok)
+    if (result.nonJson && !isNgrok) {
+      result = await attempt(true)
+    }
+    const data = result.data
+    if (result.res?.ok && data?.ok) {
       return {
         ok: true,
         hostId: typeof data.hostId === 'string' && data.hostId ? data.hostId : undefined,
@@ -62,8 +89,6 @@ export async function pingServer(rawUrl: string): Promise<PingResult> {
     return { ok: false }
   } catch {
     return { ok: false }
-  } finally {
-    window.clearTimeout(timer)
   }
 }
 
