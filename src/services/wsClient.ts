@@ -41,6 +41,7 @@ export async function pingServer(rawUrl: string): Promise<PingResult> {
   try {
     const res = await fetch(`${url}/api/ping`, {
       method: 'GET',
+      headers: { Accept: 'application/json' },
       cache: 'no-store',
       signal: controller.signal
     })
@@ -201,14 +202,18 @@ function scheduleRetry(url: string) {
     return
   }
   let targetUrl = url
-  if (candidateUrls.length > 1) {
+  const hasMultiple = candidateUrls.length > 1
+  if (hasMultiple) {
     candidateIdx = (candidateIdx + 1) % candidateUrls.length
     targetUrl = candidateUrls[candidateIdx]
   }
   retryAttempt = Math.min(retryAttempt + 1, 4)
-  const delay = Math.min(2000 * Math.pow(1.6, retryAttempt - 1), 8000)
+  const fastSwitch = hasMultiple && retryAttempt < candidateUrls.length
+  const delay = fastSwitch ? 300 : Math.min(2000 * Math.pow(1.6, retryAttempt - 1), 8000)
   wsClient.status = 'reconnecting'
-  wsClient.notice = `连接中断，${Math.round(delay / 1000)} 秒后自动重连…`
+  wsClient.notice = fastSwitch
+    ? '正在切换备用地址重连…'
+    : `连接中断，${Math.round(delay / 1000)} 秒后自动重连…`
   retryTimer = window.setTimeout(() => openSocket(targetUrl, '', currentToken), delay)
 }
 
@@ -313,6 +318,7 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
   }
   socket = ws
 
+  const timeoutMs = candidateUrls.length > 1 && retryAttempt < candidateUrls.length ? 4000 : CONNECT_TIMEOUT_MS
   connectTimer = window.setTimeout(() => {
     connectTimer = undefined
     if (socket !== ws) return
@@ -322,11 +328,11 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       currentPairKey = ''
       wsClient.status = 'error'
       wsClient.notice = ''
-      wsClient.error = '连接超时，请确认电脑端已开启服务且在同一网络。'
+      wsClient.error = '连接超时，请确认电脑端已开启服务及网络 / 公网穿透正常。'
       return
     }
     scheduleRetry(url)
-  }, CONNECT_TIMEOUT_MS)
+  }, timeoutMs)
 
   ws.onopen = () => {
     if (socket !== ws) return
@@ -511,14 +517,19 @@ export function connectWithPair(rawUrl: string, pairKey: string) {
   openSocket(rawUrl, pairKey.trim().replace(/\s+/g, ''), '')
 }
 
-export function connectWithHost(host: SavedHost): boolean {
+export function connectWithHost(host: SavedHost, preferredUrl?: string): boolean {
   if (!host.token || host.authExpired) {
     return false
   }
   retryAttempt = 0
   watchedJobId = ''
   currentHostId = host.hostId ?? ''
-  candidateUrls = Array.from(new Set([host.url, ...(host.urls ?? [])].map(normalizeServerUrl).filter(Boolean)))
+  const ordered = [preferredUrl ?? '', host.url, ...(host.urls ?? [])]
+    .filter(Boolean)
+    .map(normalizeServerUrl)
+    .filter(Boolean)
+  candidateUrls = Array.from(new Set(ordered))
+  const startUrl = candidateUrls[0] || host.url
   candidateIdx = 0
   wsClient.hostId = host.hostId ?? ''
   wsClient.hostName = host.name
@@ -527,7 +538,7 @@ export function connectWithHost(host: SavedHost): boolean {
   wsClient.appState = undefined
   wsClient.detail = undefined
   hostStore.setActiveHost(host.id)
-  openSocket(host.url, '', host.token)
+  openSocket(startUrl, '', host.token)
   return true
 }
 

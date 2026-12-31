@@ -27,6 +27,7 @@ const pingHostName = ref('')
 const pingHostId = ref('')
 const formError = ref('')
 const hostOnlineMap = ref<Record<string, boolean>>({})
+const hostReachableUrlMap = ref<Record<string, string>>({})
 const editingId = ref('')
 const editingName = ref('')
 const editingUrl = ref('')
@@ -79,8 +80,20 @@ async function refreshHostPings() {
   const hosts = hostStore.hosts
   await Promise.all(
     hosts.map(async (h) => {
-      const res = await pingServer(h.url)
-      hostOnlineMap.value[h.id] = res.ok
+      const urls = Array.from(new Set([h.url, ...(h.urls ?? [])].map(normalizeServerUrl).filter(Boolean)))
+      let hitUrl = ''
+      await Promise.all(
+        urls.map(async (u) => {
+          const res = await pingServer(u)
+          if (res.ok && !hitUrl) hitUrl = u
+        })
+      )
+      hostOnlineMap.value[h.id] = Boolean(hitUrl)
+      if (hitUrl) {
+        hostReachableUrlMap.value[h.id] = hitUrl
+      } else {
+        delete hostReachableUrlMap.value[h.id]
+      }
     })
   )
 }
@@ -172,7 +185,7 @@ function closeSubMode() {
 
 function handleSelectHost(h: SavedHost) {
   dismissError()
-  if (!connectWithHost(h)) {
+  if (!connectWithHost(h, hostReachableUrlMap.value[h.id])) {
     hostInput.value = h.url
     codeInput.value = ''
     pingStatus.value = 'idle'
@@ -210,7 +223,7 @@ async function checkHost() {
     hostInput.value = url
   } else {
     pingStatus.value = 'fail'
-    formError.value = '无法连接到该地址，请确认电脑端已开启服务且在同一网络 / Tailscale'
+    formError.value = '无法连接到该地址，请确认电脑端已开启服务及公网穿透 / 网络正常'
   }
 }
 
@@ -302,7 +315,7 @@ onBeforeUnmount(() => {
       <p class="subtitle">随时随地连接桌面工作台，审批计划与对话</p>
       <span class="hero-pill">
         <span class="hero-pill-dot"></span>
-        局域网 · Tailscale 直连
+        局域网 · 公网穿透 · Tailscale
       </span>
     </header>
 
@@ -341,7 +354,7 @@ onBeforeUnmount(() => {
       </div>
       <form class="stack" @submit.prevent="submitManual">
         <label class="field">
-          <span>电脑地址（局域网 IP / Tailscale IP）</span>
+          <span>电脑地址（公网 HTTPS 穿透地址 / 局域网 IP / Tailscale IP）</span>
           <div class="input-row">
             <input
               v-model="hostInput"
@@ -349,7 +362,7 @@ onBeforeUnmount(() => {
               inputmode="url"
               autocomplete="off"
               autocapitalize="off"
-              placeholder="例如 192.168.1.10"
+              placeholder="例如 https://xxx.devtunnels.ms 或 192.168.1.10"
               @input="pingStatus = 'idle'; pingHostId = ''"
             />
             <button type="button" class="btn btn-soft ping-btn" :disabled="checking" @click="checkHost">
@@ -510,7 +523,7 @@ onBeforeUnmount(() => {
           </span>
           <div class="connect-copy">
             <strong>手动连接 / 配对</strong>
-            <small>输入局域网 / Tailscale IP（已配对可直接连接）</small>
+            <small>输入公网 HTTPS 域名或局域网 / Tailscale IP</small>
           </div>
           <AppIcon name="chevron-right" :size="18" class="connect-arrow muted" />
         </button>

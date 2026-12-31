@@ -7,18 +7,36 @@ const ACTIVE_KEY = 'moyu_mobile_active_host_v1'
 const CLIENT_ID_KEY = 'moyu_mobile_client_id_v1'
 const DEVICE_NAME_KEY = 'moyu_mobile_device_name_v1'
 
+const isIpOrLocalhost = (hostname: string) =>
+  hostname === 'localhost' || /^(\d{1,3}\.){3}\d{1,3}$/.test(hostname)
+
+const isEphemeralTunnelUrl = (url: string) => {
+  try {
+    return /\.trycloudflare\.com$/i.test(new URL(url).hostname)
+  } catch {
+    return false
+  }
+}
+
 export function normalizeServerUrl(raw: string): string {
   let value = raw.trim().replace(/\/+$/, '')
   if (!value) return ''
   // Strip any hash fragment if user pasted full QR url
   const hashIdx = value.indexOf('#')
   if (hashIdx >= 0) value = value.slice(0, hashIdx).replace(/\/+$/, '')
-  if (!/^https?:\/\//i.test(value)) {
-    value = 'http://' + value
+  const hasProtocol = /^https?:\/\//i.test(value)
+  if (!hasProtocol) {
+    const authority = value.split('/')[0]
+    const colonIdx = authority.lastIndexOf(':')
+    const hostPart = colonIdx >= 0 ? authority.slice(0, colonIdx) : authority
+    const portPart = colonIdx >= 0 ? authority.slice(colonIdx + 1) : ''
+    const hasCustomNonTlsPort = Boolean(portPart && portPart !== '443')
+    const useHttp = isIpOrLocalhost(hostPart) || hasCustomNonTlsPort
+    value = (useHttp ? 'http://' : 'https://') + value
   }
   try {
     const parsed = new URL(value)
-    if (!parsed.port) {
+    if (parsed.protocol === 'http:' && !parsed.port && isIpOrLocalhost(parsed.hostname)) {
       parsed.port = '9527'
     }
     return parsed.origin
@@ -34,16 +52,25 @@ function defaultDeviceName(): string {
   return '移动浏览器'
 }
 
-function mergeUrls(primary: string, ...lists: Array<string[] | undefined>): string[] {
+function mergeUrls(primary: string, fresh?: string[], previous?: string[]): string[] {
   const out: string[] = []
+  const normalizedFresh = (fresh ?? []).map(normalizeServerUrl).filter(Boolean)
+  const freshHasEphemeral = normalizedFresh.some(isEphemeralTunnelUrl)
   const push = (u: string) => {
     const normalized = normalizeServerUrl(u)
-    if (normalized && !out.includes(normalized)) out.push(normalized)
+    if (normalized && !out.includes(normalized) && out.length < 6) out.push(normalized)
   }
   push(primary)
-  for (const list of lists) {
-    if (!list) continue
-    for (const item of list) push(item)
+  for (const item of normalizedFresh) push(item)
+  if (previous) {
+    for (const item of previous) {
+      const normalized = normalizeServerUrl(item)
+      if (!normalized) continue
+      if (freshHasEphemeral && isEphemeralTunnelUrl(normalized) && !normalizedFresh.includes(normalized)) {
+        continue
+      }
+      push(normalized)
+    }
   }
   return out
 }
