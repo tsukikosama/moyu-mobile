@@ -17,7 +17,8 @@ import {
   isPhaseLocked,
   isPhaseRunning,
   phaseLabels,
-  type MobileDecideAction
+  type MobileDecideAction,
+  type MobileNotifyPayload
 } from '@/types/protocol'
 import type { MobileModule } from '@/modules/registry'
 import AppIcon from '@/components/AppIcon.vue'
@@ -37,6 +38,11 @@ import { meetingState } from '@/services/meetingStore'
 import { initIdeaSync } from '@/services/ideaStore'
 import { checkForUpdates, dismissUpdate, updateState } from '@/services/updater'
 import { changelogState, checkJustUpdatedOnLaunch, closeChangelog } from '@/services/changelog'
+import {
+  deliverIncomingNotification,
+  initNotifications,
+  type NotificationTapTarget
+} from '@/services/notificationService'
 
 const activeTab = ref<AppTab>('workbench')
 const activeModule = ref<MobileModule | null>(null)
@@ -52,6 +58,8 @@ const engineId = ref('')
 const isTask = ref(false)
 const drafts = ref<Record<string, string>>({})
 const toastMsg = ref('')
+const notifyBanner = ref<MobileNotifyPayload | null>(null)
+const pendingNotifyTarget = ref<NotificationTapTarget | null>(null)
 const pinned = ref(true)
 const threadRef = ref<HTMLElement>()
 const hostManagerRef = ref<InstanceType<typeof HostManager>>()
@@ -60,6 +68,8 @@ const composerBarRef = ref<InstanceType<typeof ComposerBar>>()
 const voiceModelSheetOpen = ref(false)
 const activeModuleRef = ref<{ handleBack?: () => boolean }>()
 let toastTimer: number | undefined
+let notifyBannerTimer: number | undefined
+let offNotifications: (() => void) | undefined
 let backListener: PluginListenerHandle | undefined
 let unmounted = false
 let lastBackAt = 0
@@ -118,6 +128,43 @@ function showToast(msg: string) {
   toastTimer = window.setTimeout(() => {
     toastMsg.value = ''
   }, 2400)
+}
+
+function showNotifyBanner(payload: MobileNotifyPayload) {
+  notifyBanner.value = payload
+  window.clearTimeout(notifyBannerTimer)
+  notifyBannerTimer = window.setTimeout(() => {
+    notifyBanner.value = null
+  }, 5000)
+}
+
+function dismissNotifyBanner() {
+  notifyBanner.value = null
+  window.clearTimeout(notifyBannerTimer)
+}
+
+function openNotificationTarget(target: NotificationTapTarget) {
+  dismissNotifyBanner()
+  if (!target.taskId) return
+  const current = state.value
+  if (!current) {
+    pendingNotifyTarget.value = target
+    activeModule.value = null
+    activeTab.value = 'workbench'
+    return
+  }
+  const matchedJob = current.jobs.find((j) => j.id === target.taskId)
+  const targetSpace = target.spaceId || matchedJob?.space
+  if (targetSpace && current.spaces.some((s) => s.id === targetSpace) && spaceId.value !== targetSpace) {
+    spaceId.value = targetSpace
+    syncDefaultProject(true)
+  }
+  if (matchedJob || current.jobs.some((j) => j.id === target.taskId)) {
+    pendingNotifyTarget.value = null
+    selectSession(target.taskId)
+  } else {
+    pendingNotifyTarget.value = target
+  }
 }
 
 function scrollToBottom(force = false) {
@@ -290,7 +337,27 @@ const offState = onWsEvent('state', (nextState) => {
   if (selectedId.value && !nextState.jobs.some((j) => j.id === selectedId.value && j.space === spaceId.value)) {
     selectSession('')
   }
+  if (pendingNotifyTarget.value) {
+    const target = pendingNotifyTarget.value
+    const matched = nextState.jobs.find((j) => j.id === target.taskId)
+    if (matched) {
+      pendingNotifyTarget.value = null
+      if (nextState.spaces.some((s) => s.id === matched.space) && spaceId.value !== matched.space) {
+        spaceId.value = matched.space
+        syncDefaultProject(true)
+      }
+      selectSession(matched.id)
+    }
+  }
   scrollToBottom()
+})
+
+const offNotify = onWsEvent('notify', (payload) => {
+  void deliverIncomingNotification(payload, {
+    activeTaskId: selectedId.value,
+    inWorkbench: activeTab.value === 'workbench' && !activeModule.value,
+    onInAppBanner: showNotifyBanner
+  })
 })
 
 const offSent = onWsEvent('sent', (id) => {
@@ -393,6 +460,7 @@ function handleBackButton() {
 
 onMounted(() => {
   initIdeaSync()
+  offNotifications = initNotifications(openNotificationTarget)
   const last = hostStore.activeHost.value ?? hostStore.hosts[0]
   if (last && last.token && !last.authExpired) {
     connectWithHost(last)
@@ -416,10 +484,13 @@ onBeforeUnmount(() => {
   unmounted = true
   void backListener?.remove()
   offState()
+  offNotify()
   offSent()
   offDecided()
   offError()
+  offNotifications?.()
   window.clearTimeout(toastTimer)
+  window.clearTimeout(notifyBannerTimer)
 })
 </script>
 
@@ -644,6 +715,28 @@ onBeforeUnmount(() => {
       @close="voiceModelSheetOpen = false"
       @toast="showToast"
     />
+
+    <Transition name="toast">
+      <div
+        v-if="notifyBanner"
+        class="notify-banner"
+        role="status"
+        @click="openNotificationTarget({ taskId: notifyBanner.taskId, spaceId: notifyBanner.spaceId })"
+      >
+        <div class="notify-banner-body">
+          <strong>{{ notifyBanner.title }}</strong>
+          <small>{{ notifyBanner.body }}</small>
+        </div>
+        <button
+          type="button"
+          class="notify-banner-close"
+          aria-label="关闭通知"
+          @click.stop="dismissNotifyBanner"
+        >
+          <AppIcon name="close" :size="15" />
+        </button>
+      </div>
+    </Transition>
 
     <Transition name="toast">
       <div v-if="toastMsg" class="toast" role="status" @click="toastMsg = ''">{{ toastMsg }}</div>

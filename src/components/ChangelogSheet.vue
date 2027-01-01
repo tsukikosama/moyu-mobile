@@ -55,6 +55,20 @@ function isExpanded(version: string): boolean {
   return expandedVersions.value.has(version)
 }
 
+const allExpanded = computed(
+  () =>
+    changelogState.entries.length > 0 &&
+    changelogState.entries.every((item) => expandedVersions.value.has(item.version))
+)
+
+function toggleExpandAll() {
+  if (allExpanded.value) {
+    resetExpanded()
+    return
+  }
+  expandedVersions.value = new Set(changelogState.entries.map((item) => item.version))
+}
+
 function toggleVersion(version: string) {
   const next = new Set(expandedVersions.value)
   if (next.has(version)) {
@@ -209,9 +223,19 @@ function handleOpenUpdate() {
           </div>
 
           <footer class="changelog-foot">
-            <button type="button" class="text-btn" @click="openReleasesPage()">
-              在 GitHub 查看全部发布
-            </button>
+            <div class="changelog-foot-left">
+              <button
+                v-if="changelogState.entries.length > 3"
+                type="button"
+                class="text-btn"
+                @click="toggleExpandAll"
+              >
+                {{ allExpanded ? '仅展开近期' : '展开全部' }}
+              </button>
+              <button type="button" class="text-btn muted" @click="openReleasesPage()">
+                GitHub 发布页
+              </button>
+            </div>
             <button type="button" class="btn btn-soft changelog-close-btn" @click="closeChangelog">
               我知道了
             </button>

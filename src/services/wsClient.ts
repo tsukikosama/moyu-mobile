@@ -4,6 +4,8 @@ import { App } from '@capacitor/app'
 import type {
   MobileDecide,
   MobileDetail,
+  MobileNotifyPayload,
+  MobileNotifyStatus,
   MobileSend,
   MobileState,
   SavedHost
@@ -137,13 +139,15 @@ type EventListenerMap = {
   decided: (id: string, action: string) => void
   error: (text: string) => void
   state: (state: MobileState, detail?: MobileDetail) => void
+  notify: (payload: MobileNotifyPayload) => void
 }
 
 const listeners: { [K in keyof EventListenerMap]: Set<EventListenerMap[K]> } = {
   sent: new Set(),
   decided: new Set(),
   error: new Set(),
-  state: new Set()
+  state: new Set(),
+  notify: new Set()
 }
 
 export function onWsEvent<K extends keyof EventListenerMap>(
@@ -459,6 +463,19 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
     if (msg.type === 'decided') {
       wsClient.deciding = false
       listeners.decided.forEach((fn) => fn(String(msg.id ?? ''), String(msg.action ?? '')))
+      return
+    }
+    if (msg.type === 'notify') {
+      const payload: MobileNotifyPayload = {
+        taskId: String(msg.taskId ?? ''),
+        spaceId: typeof msg.spaceId === 'string' && msg.spaceId ? msg.spaceId : undefined,
+        status: (typeof msg.status === 'string' ? msg.status : 'chat') as MobileNotifyStatus,
+        isChat: Boolean(msg.isChat),
+        title: String(msg.title ?? 'Moyu Agent'),
+        body: String(msg.body ?? ''),
+        at: typeof msg.at === 'number' ? msg.at : Date.now()
+      }
+      listeners.notify.forEach((fn) => fn(payload))
       return
     }
     if (msg.type === 'error') {

@@ -127,6 +127,25 @@ export interface MobileDecide {
   note?: string
 }
 
+export type MobileNotifyStatus =
+  | 'done'
+  | 'failed'
+  | 'acceptance'
+  | 'approval'
+  | 'checkpoint'
+  | 'question'
+  | 'chat'
+
+export interface MobileNotifyPayload {
+  taskId: string
+  spaceId?: string
+  status: MobileNotifyStatus
+  isChat?: boolean
+  title: string
+  body: string
+  at?: number
+}
+
 export interface SavedHost {
   id: string
   hostId?: string

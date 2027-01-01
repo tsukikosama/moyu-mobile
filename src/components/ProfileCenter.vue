@@ -6,6 +6,13 @@ import { tipsStore } from '@/services/tipsStore'
 import { applyTheme, themeMode, type ThemeMode } from '@/services/themeStore'
 import { checkForUpdates, CURRENT_BUILD, CURRENT_VERSION, updateState } from '@/services/updater'
 import { openChangelog } from '@/services/changelog'
+import {
+  notifyState,
+  openNotificationSettings,
+  requestNotificationPermission,
+  sendTestNotification,
+  setNotificationsEnabled
+} from '@/services/notificationService'
 import { connectWithHost, disconnect, reconnectNow, wsClient } from '@/services/wsClient'
 import AppIcon, { type IconName } from './AppIcon.vue'
 
@@ -68,6 +75,38 @@ async function handleCheckUpdate() {
   } else if (result === 'error') {
     emit('toast', updateState.error || '检查更新失败，请稍后重试')
   }
+}
+
+const notifyPermLabel = computed(() => {
+  if (notifyState.permission === 'granted') return '已授权'
+  if (notifyState.permission === 'denied') return '未授权'
+  if (notifyState.permission === 'unsupported') return '当前环境不支持'
+  return '待授权'
+})
+
+async function handleToggleNotify() {
+  const next = !notifyState.enabled
+  const res = await setNotificationsEnabled(next)
+  if (!res.enabled) {
+    emit('toast', '已关闭对话与任务通知')
+    return
+  }
+  emit('toast', res.granted ? '已开启对话与任务通知' : '已开启通知开关，请在系统设置允许通知权限')
+}
+
+async function handleRequestNotifyPermission() {
+  const granted = await requestNotificationPermission()
+  if (granted) {
+    emit('toast', '已获得系统通知权限')
+  } else {
+    emit('toast', '未获得通知权限，正在打开系统通知设置')
+    await openNotificationSettings()
+  }
+}
+
+async function handleTestNotify() {
+  const res = await sendTestNotification()
+  emit('toast', res.message)
 }
 </script>
 
@@ -215,6 +254,52 @@ async function handleCheckUpdate() {
           <AppIcon :name="opt.icon" :size="15" />
           <span>{{ opt.label }}</span>
         </button>
+      </div>
+    </div>
+
+    <!-- Notifications -->
+    <div class="hub-group">
+      <div class="hub-group-head">
+        <h2>消息通知</h2>
+      </div>
+      <div class="card about-card">
+        <div class="setting-row">
+          <div class="setting-label-col">
+            <span class="setting-label">对话与任务提醒</span>
+            <small class="setting-hint">对话回复、任务完成、待审批/待验收及失败时推送通知</small>
+          </div>
+          <button
+            type="button"
+            class="notify-switch"
+            role="switch"
+            :aria-checked="notifyState.enabled"
+            @click="handleToggleNotify"
+          >
+            <span class="notify-switch-thumb"></span>
+          </button>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label">系统通知权限</span>
+          <div class="notify-perm-actions">
+            <span class="status-badge" :class="notifyState.permission === 'granted' ? 'online' : 'expired'">
+              {{ notifyPermLabel }}
+            </span>
+            <button
+              v-if="notifyState.permission !== 'granted' && notifyState.permission !== 'unsupported'"
+              type="button"
+              class="update-check-btn"
+              @click="handleRequestNotifyPermission"
+            >
+              <span>{{ notifyState.permission === 'denied' ? '去设置' : '授权' }}</span>
+            </button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label">通知通道测试</span>
+          <button type="button" class="update-check-btn" @click="handleTestNotify">
+            <span>发送测试通知</span>
+          </button>
+        </div>
       </div>
     </div>
 

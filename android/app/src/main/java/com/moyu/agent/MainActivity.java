@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(AppUpdaterPlugin.class);
         registerPlugin(MeetingAsrPlugin.class);
+        registerPlugin(LocalNotifyPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
