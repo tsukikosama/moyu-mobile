@@ -13,6 +13,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -126,7 +128,7 @@ jobs:
         if: always() && steps.signing.outputs.keystore_path != ''
         run: rm -f "${{ steps.signing.outputs.keystore_path }}"
 
-      - name: Prepare APK and version.json
+      - name: Prepare APK, changelog.json and version.json
         env:
           APP_VERSION: ${{ steps.meta.outputs.version }}
           APP_BUILD: ${{ steps.meta.outputs.build }}
@@ -138,14 +140,21 @@ jobs:
             exit 1
           fi
           cp "$APK_PATH" Moyu-Agent.apk
+          node scripts/generate-changelog.mjs changelog.json
           node -e '
             const fs = require("fs");
+            let latestNotes = (process.env.COMMIT_MSG || "常规功能优化与问题修复").trim();
+            try {
+              const list = JSON.parse(fs.readFileSync("changelog.json", "utf8"));
+              const current = list.find((item) => item.version === process.env.APP_VERSION) || list[0];
+              if (current && current.notes) latestNotes = current.notes;
+            } catch {}
             const payload = {
               version: process.env.APP_VERSION,
               build: Number(process.env.APP_BUILD),
               apkUrl: "https://github.com/tsukikosama/moyu-mobile/releases/latest/download/Moyu-Agent.apk",
               releaseUrl: "https://github.com/tsukikosama/moyu-mobile/releases/latest",
-              notes: (process.env.COMMIT_MSG || "常规功能优化与问题修复").trim(),
+              notes: latestNotes,
               publishedAt: new Date().toISOString()
             };
             fs.writeFileSync("version.json", JSON.stringify(payload, null, 2));
@@ -159,6 +168,7 @@ jobs:
           path: |
             Moyu-Agent.apk
             version.json
+            changelog.json
 
       - name: Publish direct APK & version.json to GitHub Releases
         uses: softprops/action-gh-release@v2
@@ -171,7 +181,9 @@ jobs:
             - Commit: `${{ github.sha }}`
             - Build type: `${{ steps.signing.outputs.mode }}`
             - Auto-update manifest: `version.json`
+            - Full changelog: `changelog.json`
           files: |
             Moyu-Agent.apk
             version.json
+            changelog.json
           make_latest: true

@@ -5,6 +5,7 @@ import { hostStore } from '@/services/hostStore'
 import { tipsStore } from '@/services/tipsStore'
 import { applyTheme, themeMode, type ThemeMode } from '@/services/themeStore'
 import { checkForUpdates, CURRENT_BUILD, CURRENT_VERSION, updateState } from '@/services/updater'
+import { openChangelog } from '@/services/changelog'
 import { connectWithHost, disconnect, reconnectNow, wsClient } from '@/services/wsClient'
 import AppIcon, { type IconName } from './AppIcon.vue'
 
@@ -255,9 +256,18 @@ async function handleCheckUpdate() {
 
     <!-- About & Updates -->
     <div class="card about-card">
-      <div class="setting-row">
+      <button type="button" class="setting-row setting-row-btn" @click="openChangelog()">
         <span class="setting-label">应用版本</span>
-        <strong>v{{ CURRENT_VERSION }}<template v-if="CURRENT_BUILD > 0"> (#{{ CURRENT_BUILD }})</template></strong>
+        <span class="setting-row-val">
+          <strong>v{{ CURRENT_VERSION }}<template v-if="CURRENT_BUILD > 0"> (#{{ CURRENT_BUILD }})</template></strong>
+          <AppIcon name="chevron-right" :size="15" class="muted" />
+        </span>
+      </button>
+      <div class="setting-row">
+        <span class="setting-label">更新日志</span>
+        <button type="button" class="update-check-btn" @click="openChangelog()">
+          <span>查看历次更新</span>
+        </button>
       </div>
       <div class="setting-row">
         <span class="setting-label">版本更新</span>

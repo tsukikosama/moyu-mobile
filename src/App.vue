@@ -31,10 +31,12 @@ import BottomTabBar, { type AppTab } from '@/components/BottomTabBar.vue'
 import ToolsHub from '@/components/ToolsHub.vue'
 import ProfileCenter from '@/components/ProfileCenter.vue'
 import UpdateModal from '@/components/UpdateModal.vue'
+import ChangelogSheet from '@/components/ChangelogSheet.vue'
 import MeetingModelSheet from '@/modules/MeetingModelSheet.vue'
 import { meetingState } from '@/services/meetingStore'
 import { initIdeaSync } from '@/services/ideaStore'
 import { checkForUpdates, dismissUpdate, updateState } from '@/services/updater'
+import { changelogState, checkJustUpdatedOnLaunch, closeChangelog } from '@/services/changelog'
 
 const activeTab = ref<AppTab>('workbench')
 const activeModule = ref<MobileModule | null>(null)
@@ -315,6 +317,11 @@ const offError = onWsEvent('error', (text) => {
 })
 
 function handleBackButton() {
+  if (changelogState.open) {
+    lastBackAt = 0
+    closeChangelog()
+    return
+  }
   if (updateState.modalOpen && updateState.latest) {
     lastBackAt = 0
     if (updateState.downloading) {
@@ -400,6 +407,7 @@ onMounted(() => {
     })
   }
   window.setTimeout(() => {
+    checkJustUpdatedOnLaunch()
     void checkForUpdates(true)
   }, 1500)
 })
@@ -629,6 +637,7 @@ onBeforeUnmount(() => {
     <BottomTabBar v-if="showBottomTabs" v-model:active="activeTab" />
 
     <UpdateModal @toast="showToast" />
+    <ChangelogSheet @toast="showToast" />
 
     <MeetingModelSheet
       :open="voiceModelSheetOpen"

@@ -8,6 +8,8 @@ import {
   startDownloadAndInstall,
   updateState
 } from '@/services/updater'
+import { openChangelog } from '@/services/changelog'
+import { renderMarkdown } from '@/services/markdown'
 import AppIcon from './AppIcon.vue'
 
 const emit = defineEmits<{ toast: [message: string] }>()
@@ -34,6 +36,12 @@ async function handleInstall() {
     emit('toast', updateState.error)
   }
 }
+
+function handleViewChangelog() {
+  const targetVersion = updateState.latest?.version
+  updateState.modalOpen = false
+  openChangelog({ highlightVersion: targetVersion })
+}
 </script>
 
 <template>
@@ -55,9 +63,11 @@ async function handleInstall() {
             </div>
           </div>
 
-          <div v-if="updateState.latest.notes" class="update-notes">
-            {{ updateState.latest.notes }}
-          </div>
+          <div
+            v-if="updateState.latest.notes"
+            class="update-notes md-body changelog-md"
+            v-html="renderMarkdown(updateState.latest.notes)"
+          ></div>
 
           <div v-if="updateState.downloading" class="update-progress">
             <div class="progress-track">
@@ -81,6 +91,9 @@ async function handleInstall() {
               {{ updateState.downloading ? '正在下载安装包…' : '立即更新' }}
             </button>
             <div class="update-sub-actions">
+              <button type="button" class="text-btn" :disabled="updateState.downloading" @click="handleViewChangelog">
+                更新日志
+              </button>
               <button type="button" class="text-btn" @click="openBrowserDownload">浏览器下载</button>
               <button type="button" class="text-btn muted" :disabled="updateState.downloading" @click="dismissUpdate">
                 稍后再说
