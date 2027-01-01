@@ -40,6 +40,9 @@ const activeTab = ref<AppTab>('workbench')
 const activeModule = ref<MobileModule | null>(null)
 const drawerOpen = ref(false)
 const spaceId = ref('')
+const projectIndex = ref(-1)
+const projectTouched = ref(false)
+const taskMode = ref<'auto' | 'review'>('auto')
 const selectedId = ref('')
 const teamId = ref('')
 const roleIndex = ref(0)
@@ -70,11 +73,14 @@ const showBottomTabs = computed(
     !(activeTab.value === 'workbench' && !!state.value && !!selectedId.value)
 )
 
+const supportsDirect = computed(() => wsClient.capabilities.includes('direct-workspace'))
+const currentSpace = computed(() => state.value?.spaces.find((s) => s.id === spaceId.value))
+const currentProjects = computed(() => currentSpace.value?.projects ?? [])
 const currentJobs = computed(() => state.value?.jobs.filter((j) => j.space === spaceId.value) ?? [])
 const currentJob = computed(() => currentJobs.value.find((j) => j.id === selectedId.value))
 const currentTeam = computed(() => state.value?.teams.find((t) => t.id === teamId.value))
 const currentRoles = computed(() => detail.value?.roles ?? currentTeam.value?.roles ?? [])
-const spaceTitle = computed(() => state.value?.spaces.find((s) => s.id === spaceId.value)?.name ?? 'Agent 工作台')
+const spaceTitle = computed(() => currentSpace.value?.name ?? 'Agent 工作台')
 
 const draftKey = computed(() => selectedId.value || `${spaceId.value}:${isTask.value ? 'task' : 'chat'}`)
 const messageText = computed({
@@ -152,8 +158,25 @@ function openModule(mod: MobileModule) {
   }
 }
 
+function syncDefaultProject(resetTouched = false) {
+  if (resetTouched) projectTouched.value = false
+  if (!supportsDirect.value || !currentProjects.value.length) {
+    projectIndex.value = -1
+    return
+  }
+  if (!projectTouched.value || projectIndex.value >= currentProjects.value.length) {
+    projectIndex.value = 0
+  }
+}
+
+function updateProjectIndex(idx: number) {
+  projectTouched.value = true
+  projectIndex.value = idx
+}
+
 function changeSpace(id: string) {
   spaceId.value = id
+  syncDefaultProject(true)
   selectSession('')
 }
 
@@ -223,7 +246,9 @@ function handleSubmit() {
     engine: engineId.value,
     task: isTask.value,
     role: roleIndex.value,
-    text
+    text,
+    directProject: supportsDirect.value && projectIndex.value >= 0 ? projectIndex.value : undefined,
+    mode: isTask.value ? (supportsDirect.value && projectIndex.value >= 0 ? taskMode.value : 'review') : undefined
   })
   if (ok) {
     pinned.value = true
@@ -253,6 +278,9 @@ watch(
 const offState = onWsEvent('state', (nextState) => {
   if (!nextState.spaces.some((s) => s.id === spaceId.value)) {
     spaceId.value = nextState.spaces[0]?.id ?? ''
+    syncDefaultProject(true)
+  } else {
+    syncDefaultProject(false)
   }
   if (!nextState.teams.some((t) => t.id === teamId.value)) {
     teamId.value = nextState.teams[0]?.id ?? ''
@@ -479,8 +507,8 @@ onBeforeUnmount(() => {
 
           <div
             class="topbar-center"
-            :style="!online ? 'cursor: pointer' : undefined"
-            @click="!online && reconnectNow()"
+            style="cursor: pointer"
+            @click="!online ? reconnectNow() : (!selectedId && (drawerOpen = true))"
           >
             <strong>{{ spaceTitle }}</strong>
             <span class="topbar-status">
@@ -524,6 +552,12 @@ onBeforeUnmount(() => {
         <main ref="threadRef" class="thread-scroll" @scroll="onScroll">
           <NewSessionPanel
             v-if="!selectedId"
+            :spaces="state.spaces"
+            :space-id="spaceId"
+            :projects="currentProjects"
+            :project-index="projectIndex"
+            :task-mode="taskMode"
+            :supports-direct="supportsDirect"
             :teams="state.teams"
             :engines="state.engines"
             :roles="currentRoles"
@@ -532,6 +566,9 @@ onBeforeUnmount(() => {
             :role="roleIndex"
             :engine="engineId"
             :disabled="wsClient.sending"
+            @update:space-id="changeSpace"
+            @update:project-index="updateProjectIndex"
+            @update:task-mode="taskMode = $event"
             @update:task="isTask = $event"
             @update:team="teamId = $event"
             @update:role="roleIndex = $event"

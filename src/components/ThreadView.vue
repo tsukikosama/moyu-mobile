@@ -39,6 +39,12 @@ function handleContentClick(event: MouseEvent) {
 
 <template>
   <div class="thread-content" @click="handleContentClick">
+    <!-- Direct workspace path banner -->
+    <div v-if="detail.projectPath" class="thread-project-bar">
+      <span class="direct-badge">项目直连</span>
+      <code class="project-path-text">{{ detail.projectPath }}</code>
+    </div>
+
     <!-- Task goal bubble -->
     <div v-if="detail.chatRole == null" class="bubble-me">{{ detail.goal }}</div>
 

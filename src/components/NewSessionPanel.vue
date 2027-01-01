@@ -1,11 +1,18 @@
 <script setup lang="ts">
-import type { MobileOption } from '@/types/protocol'
+import { computed } from 'vue'
+import type { MobileEngine, MobileSpace, MobileTeam } from '@/types/protocol'
 import { tipsStore } from '@/services/tipsStore'
 import AppIcon from './AppIcon.vue'
 
-defineProps<{
-  teams: (MobileOption & { roles: string[] })[]
-  engines: MobileOption[]
+const props = defineProps<{
+  spaces: MobileSpace[]
+  spaceId: string
+  projects: string[]
+  projectIndex: number
+  taskMode: 'auto' | 'review'
+  supportsDirect: boolean
+  teams: MobileTeam[]
+  engines: MobileEngine[]
   roles: string[]
   task: boolean
   team: string
@@ -15,6 +22,9 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
+  'update:spaceId': [val: string]
+  'update:projectIndex': [val: number]
+  'update:taskMode': [val: 'auto' | 'review']
   'update:task': [val: boolean]
   'update:team': [val: string]
   'update:role': [val: number]
@@ -22,17 +32,87 @@ const emit = defineEmits<{
   prefill: [text: string]
 }>()
 
-const chatStarters = [
-  '帮我梳理一下当前项目的目录结构',
-  '检查最近改动有没有潜在 Bug',
-  '给我写一份简明的代码评审意见'
-]
+const activeProject = computed(() =>
+  props.supportsDirect && props.projectIndex >= 0 ? props.projects[props.projectIndex] ?? '' : ''
+)
+const isDirect = computed(() => Boolean(activeProject.value))
+const activeTeam = computed(() => props.teams.find((t) => t.id === props.team))
+const activeRoleEngineId = computed(() =>
+  props.engine || activeTeam.value?.roleEngines?.[props.role] || ''
+)
+const activeRoleEngine = computed(() =>
+  props.engines.find((e) => e.id === activeRoleEngineId.value)
+)
+const activeRoleReadOnly = computed(() =>
+  Boolean(activeTeam.value?.roleReadOnly?.[props.role])
+)
+const directChatWarning = computed(() => {
+  if (!isDirect.value || props.task) return ''
+  if (activeRoleReadOnly.value) {
+    return '当前角色为只读角色，无法直连修改代码，请切换其他角色或选择「仅纯对话（只读）」。'
+  }
+  if (activeRoleEngine.value && activeRoleEngine.value.cli === false) {
+    return '工作空间直连对话需要 CLI 引擎，请在上方「引擎」中改选 CLI 或切换为「仅纯对话（只读）」。'
+  }
+  if (!props.engine && activeRoleEngineId.value && !activeRoleEngine.value) {
+    if (activeRoleEngineId.value.startsWith('api:')) {
+      return '当前角色默认使用全局 API，直连改代码请在上方「引擎」中选择 CLI。'
+    }
+  }
+  return ''
+})
+const directTaskWarning = computed(() => {
+  if (!isDirect.value || !props.task || !activeTeam.value) return ''
+  const roleReadOnly = activeTeam.value.roleReadOnly
+  const roleEngines = activeTeam.value.roleEngines
+  if (!roleReadOnly || !roleEngines) return ''
+  const startIdx = activeTeam.value.hasLead === false ? 0 : 1
+  const workers = roleEngines.slice(startIdx).filter((_, i) => !roleReadOnly[startIdx + i])
+  if (!workers.length) {
+    return '当前团队没有可写执行角色，请切换团队或改为「仅纯对话（只读）」。'
+  }
+  const nonCli = workers.some((id) => {
+    const found = props.engines.find((e) => e.id === id)
+    return (found && found.cli === false) || id.startsWith('api:')
+  })
+  if (nonCli) {
+    return '直连任务要求可写执行角色均使用 CLI 引擎，请在电脑端调整团队配置或改用「快速对话」直连。'
+  }
+  return ''
+})
 
-const taskStarters = [
-  '分析当前项目性能瓶颈并输出优化方案',
-  '梳理核心业务流程并给出重构计划',
-  '排查最近报错原因并给出修复步骤'
-]
+function shortDirName(path: string) {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || path
+}
+
+const chatStarters = computed(() =>
+  isDirect.value
+    ? [
+        '检查当前工作空间改动，修复问题并执行构建部署',
+        '拉取最新代码并运行构建测试，汇报结果',
+        '梳理当前项目结构并检查潜在 Bug'
+      ]
+    : [
+        '帮我梳理一下当前项目的目录结构',
+        '检查最近改动有没有潜在 Bug',
+        '给我写一份简明的代码评审意见'
+      ]
+)
+
+const taskStarters = computed(() =>
+  isDirect.value
+    ? [
+        '更新当前项目代码并执行构建与部署流程',
+        '排查最近报错原因，修复代码并验证构建',
+        '完成指定需求修改并提交部署'
+      ]
+    : [
+        '分析当前项目性能瓶颈并输出优化方案',
+        '梳理核心业务流程并给出重构计划',
+        '排查最近报错原因并给出修复步骤'
+      ]
+)
 </script>
 
 <template>
@@ -43,7 +123,12 @@ const taskStarters = [
       </div>
       <h1>今天想做什么？</h1>
       <p class="subtitle">
-        {{ task ? '发起只读分析与规划任务，可在手机端直接审批' : '选择团队角色，立即开始对话' }}
+        <template v-if="isDirect">
+          {{ task ? '在所选项目目录直接执行代码更新与部署任务' : '直连所选工作空间项目，可对话改代码并执行部署' }}
+        </template>
+        <template v-else>
+          {{ task ? '发起只读分析与规划任务，可在手机端直接审批' : '选择团队角色，立即开始对话' }}
+        </template>
       </p>
     </div>
 
@@ -56,9 +141,48 @@ const taskStarters = [
       </button>
     </nav>
 
-    <p v-if="!teams.length" class="alert-banner">请先在电脑端创建 Agent 团队。</p>
+    <p v-if="!spaces.length" class="alert-banner">请先在电脑端添加并共享工作空间。</p>
+    <p v-else-if="!teams.length" class="alert-banner">请先在电脑端创建 Agent 团队。</p>
 
     <div v-else class="card setup-card">
+      <div class="setting-row">
+        <span class="setting-label">工作空间</span>
+        <select
+          class="inline-select"
+          :value="spaceId"
+          :disabled="disabled"
+          @change="emit('update:spaceId', ($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="s in spaces" :key="s.id" :value="s.id">
+            {{ s.name }}{{ s.projects?.length ? ` (${s.projects.length})` : '' }}
+          </option>
+        </select>
+      </div>
+
+      <template v-if="supportsDirect && projects.length">
+        <div class="setting-row">
+          <span class="setting-label">项目目录</span>
+          <select
+            class="inline-select"
+            :value="projectIndex"
+            :disabled="disabled"
+            @change="emit('update:projectIndex', Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option v-for="(p, i) in projects" :key="p" :value="i">
+              直连 · {{ shortDirName(p) }}
+            </option>
+            <option :value="-1">仅纯对话（只读）</option>
+          </select>
+        </div>
+        <div v-if="activeProject" class="project-path-bar">
+          <span class="direct-badge">直连可写</span>
+          <code class="project-path-text">{{ activeProject }}</code>
+        </div>
+      </template>
+      <p v-else-if="!supportsDirect && projects.length === 0" class="inline-warn">
+        请更新并重启桌面端摸鱼 App 以开启工作空间直连与部署能力。
+      </p>
+
       <div class="setting-row">
         <span class="setting-label">团队</span>
         <select
@@ -107,18 +231,42 @@ const taskStarters = [
             @change="emit('update:engine', ($event.target as HTMLSelectElement).value)"
           >
             <option value="">跟随角色配置</option>
-            <option v-for="e in engines" :key="e.id" :value="e.id">{{ e.name }}</option>
+            <option
+              v-for="e in engines"
+              :key="e.id"
+              :value="e.id"
+              :disabled="isDirect && e.cli === false"
+            >
+              {{ e.name }}{{ isDirect && e.cli === false ? '（仅纯对话）' : '' }}
+            </option>
           </select>
         </div>
+
+        <p v-if="directChatWarning" class="inline-warn">{{ directChatWarning }}</p>
       </template>
 
-      <div v-else-if="!tipsStore.isDismissed('session.task-note')" class="task-note">
-        <AppIcon name="sparkle" :size="16" />
-        <span>计划生成后，你可以在此批准、要求修改或验收。</span>
-        <button type="button" class="dismiss-btn" aria-label="关闭提示" @click="tipsStore.dismiss('session.task-note')">
-          <AppIcon name="close" :size="14" />
-        </button>
-      </div>
+      <template v-else>
+        <div v-if="isDirect" class="setting-row">
+          <span class="setting-label">执行方式</span>
+          <select
+            class="inline-select"
+            :value="taskMode"
+            :disabled="disabled"
+            @change="emit('update:taskMode', ($event.target as HTMLSelectElement).value as 'auto' | 'review')"
+          >
+            <option value="auto">全自动执行</option>
+            <option value="review">先审批再执行</option>
+          </select>
+        </div>
+        <p v-if="directTaskWarning" class="inline-warn">{{ directTaskWarning }}</p>
+        <div v-else-if="!tipsStore.isDismissed('session.task-note')" class="task-note">
+          <AppIcon name="sparkle" :size="16" />
+          <span>{{ isDirect ? '直连任务可直接改代码、构建与部署，改动即时生效。' : '计划生成后，你可以在此批准、要求修改或验收。' }}</span>
+          <button type="button" class="dismiss-btn" aria-label="关闭提示" @click="tipsStore.dismiss('session.task-note')">
+            <AppIcon name="close" :size="14" />
+          </button>
+        </div>
+      </template>
     </div>
 
     <div class="starter-section">

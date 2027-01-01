@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { phaseLabels, phaseTone, type MobileJob, type MobileOption } from '@/types/protocol'
+import { phaseLabels, phaseTone, type MobileJob, type MobileSpace } from '@/types/protocol'
 import AppIcon from './AppIcon.vue'
 
 const props = defineProps<{
   open: boolean
-  spaces: MobileOption[]
+  spaces: MobileSpace[]
   spaceId: string
   jobs: MobileJob[]
   selectedId: string
@@ -34,6 +34,11 @@ const filteredJobs = computed(() => {
     return true
   })
 })
+
+function shortDirName(path: string) {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || path
+}
 
 function formatTime(ts: number) {
   const d = new Date(ts)
@@ -70,7 +75,9 @@ function formatTime(ts: number) {
               :disabled="sending"
               @change="emit('update:spaceId', ($event.target as HTMLSelectElement).value)"
             >
-              <option v-for="s in spaces" :key="s.id" :value="s.id">{{ s.name }}</option>
+              <option v-for="s in spaces" :key="s.id" :value="s.id">
+                {{ s.name }}{{ s.projects?.length ? `（${s.projects.length} 个目录）` : '' }}
+              </option>
             </select>
 
             <button
@@ -111,6 +118,7 @@ function formatTime(ts: number) {
                 <div class="history-meta">
                   <span class="phase-dot" :data-tone="phaseTone(j.phase)"></span>
                   <span>{{ j.chatRole == null ? '任务' : '对话' }} · {{ phaseLabels[j.phase] }}</span>
+                  <span v-if="j.projectPath" class="history-direct-tag">直连 · {{ shortDirName(j.projectPath) }}</span>
                   <span class="history-time">{{ formatTime(j.created) }}</span>
                 </div>
               </button>

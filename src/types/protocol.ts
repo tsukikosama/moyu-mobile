@@ -36,6 +36,21 @@ export interface MobileOption {
   name: string
 }
 
+export interface MobileSpace extends MobileOption {
+  projects?: string[]
+}
+
+export interface MobileEngine extends MobileOption {
+  cli?: boolean
+}
+
+export interface MobileTeam extends MobileOption {
+  roles: string[]
+  hasLead?: boolean
+  roleEngines?: string[]
+  roleReadOnly?: boolean[]
+}
+
 export interface MobileJob {
   id: string
   phase: Phase
@@ -43,12 +58,14 @@ export interface MobileJob {
   goal: string
   created: number
   space: string
+  directProject?: number
+  projectPath?: string
 }
 
 export interface MobileState {
-  spaces: MobileOption[]
-  teams: (MobileOption & { roles: string[] })[]
-  engines: MobileOption[]
+  spaces: MobileSpace[]
+  teams: MobileTeam[]
+  engines: MobileEngine[]
   jobs: MobileJob[]
 }
 
@@ -74,6 +91,8 @@ export interface MobileDetail {
   version: number
   stage: 'planning' | 'executing' | 'reviewing'
   chatRole?: number
+  directProject?: number
+  projectPath?: string
   roles: string[]
   steps: MobileStep[]
   pendingChats?: { role: number; text: string }[]
@@ -94,6 +113,8 @@ export interface MobileSend {
   task: boolean
   role: number
   text: string
+  directProject?: number
+  mode?: 'review' | 'auto'
 }
 
 export type MobileDecideAction = 'continue' | 'revise' | 'pause' | 'cancel' | 'accept'
