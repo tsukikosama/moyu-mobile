@@ -62,11 +62,28 @@ export interface MobileJob {
   projectPath?: string
 }
 
+export interface MobileQuotaWindow {
+  label: string
+  remaining: number
+  resetsAt?: number
+}
+
+export interface MobileSubscriptionQuota {
+  id: string
+  name: string
+  plan?: string
+  windows: MobileQuotaWindow[]
+  error?: string
+  loading?: boolean
+  updatedAt?: number
+}
+
 export interface MobileState {
   spaces: MobileSpace[]
   teams: MobileTeam[]
   engines: MobileEngine[]
   jobs: MobileJob[]
+  subscriptions?: MobileSubscriptionQuota[]
 }
 
 export interface MobileStep {
@@ -137,6 +154,7 @@ export type MobileNotifyStatus =
   | 'chat'
 
 export interface MobileNotifyPayload {
+  id?: string
   taskId: string
   spaceId?: string
   status: MobileNotifyStatus
@@ -144,6 +162,7 @@ export interface MobileNotifyPayload {
   title: string
   body: string
   at?: number
+  replay?: boolean
 }
 
 export interface SavedHost {

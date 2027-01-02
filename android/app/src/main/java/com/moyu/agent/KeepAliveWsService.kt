@@ -237,6 +237,7 @@ class KeepAliveWsService : Service() {
     private var intentionalClose: Boolean = false
     private var authedOnCurrentSocket: Boolean = false
     private var lastStateMessage: String? = null
+    private val seenNotifyIds: LinkedHashSet<String> = LinkedHashSet()
 
     private var networkCallbackRegistered = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -675,6 +676,7 @@ class KeepAliveWsService : Service() {
                         put("name", currentDeviceName)
                         put("clientId", currentClientId)
                         put("platform", currentPlatform)
+                        put("supportsNotifyAck", true)
                     }
                     try {
                         webSocket.send(authJson.toString())
@@ -830,6 +832,28 @@ class KeepAliveWsService : Service() {
                     releaseWakeLock()
                 }
                 "notify" -> {
+                    val notifyId = parsed?.optString("id", "") ?: ""
+                    if (notifyId.isNotEmpty()) {
+                        try {
+                            val ackObj = JSONObject().apply {
+                                put("type", "notify:ack")
+                                put("ids", JSONArray().put(notifyId))
+                            }
+                            webSocket.send(ackObj.toString())
+                        } catch (_: Exception) {
+                        }
+                        if (seenNotifyIds.contains(notifyId)) {
+                            return
+                        }
+                        seenNotifyIds.add(notifyId)
+                        if (seenNotifyIds.size > 200) {
+                            val iter = seenNotifyIds.iterator()
+                            if (iter.hasNext()) {
+                                iter.next()
+                                iter.remove()
+                            }
+                        }
+                    }
                     if (!appInForeground && notifyEnabledFlag && parsed != null) {
                         shouldShowBgNotify = true
                         notifyTitle = parsed.optString("title", "Moyu Agent").ifBlank { "Moyu Agent" }

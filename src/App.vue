@@ -9,6 +9,7 @@ import {
   disconnect,
   onWsEvent,
   reconnectNow,
+  refreshQuota,
   restoreNativeConnectionIfActive,
   sendMessage,
   watchJob,
@@ -19,7 +20,8 @@ import {
   isPhaseRunning,
   phaseLabels,
   type MobileDecideAction,
-  type MobileNotifyPayload
+  type MobileNotifyPayload,
+  type MobileSubscriptionQuota
 } from '@/types/protocol'
 import type { MobileModule } from '@/modules/registry'
 import AppIcon from '@/components/AppIcon.vue'
@@ -34,6 +36,7 @@ import ToolsHub from '@/components/ToolsHub.vue'
 import ProfileCenter from '@/components/ProfileCenter.vue'
 import UpdateModal from '@/components/UpdateModal.vue'
 import ChangelogSheet from '@/components/ChangelogSheet.vue'
+import QuotaSheet from '@/components/QuotaSheet.vue'
 import MeetingModelSheet from '@/modules/MeetingModelSheet.vue'
 import { meetingState } from '@/services/meetingStore'
 import { initIdeaSync } from '@/services/ideaStore'
@@ -67,9 +70,13 @@ const hostManagerRef = ref<InstanceType<typeof HostManager>>()
 const actionBarRef = ref<InstanceType<typeof ActionBar>>()
 const composerBarRef = ref<InstanceType<typeof ComposerBar>>()
 const voiceModelSheetOpen = ref(false)
+const quotaSheetOpen = ref(false)
+const nowTs = ref(Date.now())
+const dismissedQuotaSig = ref('')
 const activeModuleRef = ref<{ handleBack?: () => boolean }>()
 let toastTimer: number | undefined
 let notifyBannerTimer: number | undefined
+let nowTimer: number | undefined
 let offNotifications: (() => void) | undefined
 let backListener: PluginListenerHandle | undefined
 let unmounted = false
@@ -79,6 +86,49 @@ const EXIT_CONFIRM_MS = 2000
 const state = computed(() => wsClient.appState)
 const detail = computed(() => wsClient.detail)
 const online = computed(() => wsClient.status === 'connected')
+
+const subscriptions = computed<MobileSubscriptionQuota[]>(() => state.value?.subscriptions ?? [])
+const quotaRefreshing = computed(() => subscriptions.value.some((s) => s.loading))
+const lowestQuota = computed<number | null>(() => {
+  let min: number | null = null
+  for (const item of subscriptions.value) {
+    for (const w of item.windows) {
+      if (w.resetsAt && w.resetsAt <= nowTs.value) continue
+      if (min === null || w.remaining < min) min = w.remaining
+    }
+  }
+  return min
+})
+const quotaAlerts = computed(() =>
+  subscriptions.value.flatMap((item) =>
+    item.windows
+      .filter((w) => w.remaining < 20 && (!w.resetsAt || w.resetsAt > nowTs.value))
+      .map((w) => ({ ...w, id: item.id, name: item.name }))
+  )
+)
+const currentQuotaSig = computed(() =>
+  quotaAlerts.value.map((w) => `${w.id}:${w.label}:${w.remaining > 0 ? 1 : 0}`).join('|')
+)
+const visibleQuotaAlerts = computed(() =>
+  quotaAlerts.value.length && dismissedQuotaSig.value !== currentQuotaSig.value ? quotaAlerts.value : []
+)
+const percentFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
+function formatPercent(value: number) {
+  return percentFmt.format(value)
+}
+function dismissQuotaAlert() {
+  dismissedQuotaSig.value = currentQuotaSig.value
+}
+function handleRefreshQuota() {
+  dismissedQuotaSig.value = ''
+  if (!online.value) {
+    showToast('当前未连接电脑端')
+    return
+  }
+  if (!refreshQuota()) {
+    showToast('刷新请求发送失败，请稍后重试')
+  }
+}
 
 const showBottomTabs = computed(
   () =>
@@ -137,9 +187,17 @@ function showToast(msg: string) {
 function showNotifyBanner(payload: MobileNotifyPayload) {
   notifyBanner.value = payload
   window.clearTimeout(notifyBannerTimer)
+  const stayMs =
+    payload.status === 'failed' ||
+    payload.status === 'approval' ||
+    payload.status === 'acceptance' ||
+    payload.status === 'checkpoint' ||
+    payload.status === 'question'
+      ? 12000
+      : 8000
   notifyBannerTimer = window.setTimeout(() => {
     notifyBanner.value = null
-  }, 5000)
+  }, stayMs)
 }
 
 function dismissNotifyBanner() {
@@ -165,7 +223,11 @@ function openNotificationTarget(target: NotificationTapTarget) {
   }
   if (matchedJob || current.jobs.some((j) => j.id === target.taskId)) {
     pendingNotifyTarget.value = null
-    selectSession(target.taskId)
+    if (selectedId.value === target.taskId && activeTab.value === 'workbench' && !activeModule.value) {
+      scrollToBottom(true)
+    } else {
+      selectSession(target.taskId)
+    }
   } else {
     pendingNotifyTarget.value = target
   }
@@ -329,6 +391,7 @@ watch(
 )
 
 const offState = onWsEvent('state', (nextState) => {
+  nowTs.value = Date.now()
   if (!nextState.spaces.some((s) => s.id === spaceId.value)) {
     spaceId.value = nextState.spaces[0]?.id ?? ''
     syncDefaultProject(true)
@@ -391,6 +454,11 @@ function handleBackButton() {
   if (changelogState.open) {
     lastBackAt = 0
     closeChangelog()
+    return
+  }
+  if (quotaSheetOpen.value) {
+    lastBackAt = 0
+    quotaSheetOpen.value = false
     return
   }
   if (updateState.modalOpen && updateState.latest) {
@@ -481,6 +549,9 @@ onMounted(() => {
       }
     })
   }
+  nowTimer = window.setInterval(() => {
+    nowTs.value = Date.now()
+  }, 30000)
   window.setTimeout(() => {
     checkJustUpdatedOnLaunch()
     void checkForUpdates(true)
@@ -496,6 +567,7 @@ onBeforeUnmount(() => {
   offDecided()
   offError()
   offNotifications?.()
+  window.clearInterval(nowTimer)
   window.clearTimeout(toastTimer)
   window.clearTimeout(notifyBannerTimer)
 })
@@ -604,6 +676,18 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="topbar-right">
+            <button
+              v-if="subscriptions.length"
+              type="button"
+              class="quota-pill"
+              :class="{ 'is-low': lowestQuota !== null && lowestQuota < 20, 'is-loading': quotaRefreshing }"
+              aria-label="查看订阅剩余额度"
+              @click="quotaSheetOpen = true"
+            >
+              <span>额度</span>
+              <strong v-if="lowestQuota !== null">{{ formatPercent(lowestQuota) }}%</strong>
+              <strong v-else-if="quotaRefreshing">…</strong>
+            </button>
             <button v-if="selectedId" type="button" class="icon-btn" aria-label="历史会话" @click="drawerOpen = true">
               <AppIcon name="menu" :size="19" />
             </button>
@@ -619,6 +703,25 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </header>
+
+        <div v-if="visibleQuotaAlerts.length" class="quota-alert-banner" role="alert">
+          <div class="quota-alert-text" @click="quotaSheetOpen = true">
+            <strong>{{ visibleQuotaAlerts[0].name }} · {{ visibleQuotaAlerts[0].label }}</strong>
+            <small>
+              {{ visibleQuotaAlerts[0].remaining > 0 ? `剩余 ${formatPercent(visibleQuotaAlerts[0].remaining)}%` : '额度耗尽，建议切换 Agent' }}
+              <template v-if="visibleQuotaAlerts.length > 1">（另有 {{ visibleQuotaAlerts.length - 1 }} 项偏低）</template>
+            </small>
+          </div>
+          <button type="button" class="quota-alert-btn" @click="quotaSheetOpen = true">查看</button>
+          <button
+            type="button"
+            class="notify-banner-close"
+            aria-label="关闭额度提醒"
+            @click="dismissQuotaAlert"
+          >
+            <AppIcon name="close" :size="14" />
+          </button>
+        </div>
 
         <SessionDrawer
           :open="drawerOpen"
@@ -652,6 +755,9 @@ onBeforeUnmount(() => {
             :role="roleIndex"
             :engine="engineId"
             :disabled="wsClient.sending"
+            :subscriptions="subscriptions"
+            :online="online"
+            :quota-refreshing="quotaRefreshing"
             @update:space-id="changeSpace"
             @update:project-index="updateProjectIndex"
             @update:task-mode="taskMode = $event"
@@ -660,6 +766,8 @@ onBeforeUnmount(() => {
             @update:role="roleIndex = $event"
             @update:engine="engineId = $event"
             @prefill="handlePrefill"
+            @refresh-quota="handleRefreshQuota"
+            @open-quota="quotaSheetOpen = true"
           />
 
           <ThreadView v-else-if="detail" :detail="detail" @toast="showToast" />
@@ -716,6 +824,14 @@ onBeforeUnmount(() => {
 
     <UpdateModal @toast="showToast" />
     <ChangelogSheet @toast="showToast" />
+    <QuotaSheet
+      :open="quotaSheetOpen"
+      :subscriptions="subscriptions"
+      :online="online"
+      :refreshing="quotaRefreshing"
+      @close="quotaSheetOpen = false"
+      @refresh="handleRefreshQuota"
+    />
 
     <MeetingModelSheet
       :open="voiceModelSheetOpen"
@@ -727,6 +843,10 @@ onBeforeUnmount(() => {
       <div
         v-if="notifyBanner"
         class="notify-banner"
+        :class="{
+          'is-warn': notifyBanner.status === 'failed',
+          'is-done': notifyBanner.status === 'done' || notifyBanner.status === 'chat'
+        }"
         role="status"
         @click="openNotificationTarget({ taskId: notifyBanner.taskId, spaceId: notifyBanner.spaceId })"
       >

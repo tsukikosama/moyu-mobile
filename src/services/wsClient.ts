@@ -203,6 +203,7 @@ let watchedJobId = ''
 let lifecycleBound = false
 let appActive = typeof document === 'undefined' ? true : !document.hidden
 let lastResumeAt = 0
+const seenNotifyIds = new Set<string>()
 
 function startGracePeriod() {
   if (graceTimer !== undefined) {
@@ -362,14 +363,26 @@ function handleIncomingPayload(
     return
   }
   if (msg.type === 'notify') {
+    const id = typeof msg.id === 'string' && msg.id ? msg.id : undefined
+    if (id) {
+      sendFrame(JSON.stringify({ type: 'notify:ack', ids: [id] }))
+      if (seenNotifyIds.has(id)) return
+      seenNotifyIds.add(id)
+      if (seenNotifyIds.size > 200) {
+        const oldest = seenNotifyIds.values().next().value
+        if (oldest) seenNotifyIds.delete(oldest)
+      }
+    }
     const payload: MobileNotifyPayload = {
+      id,
       taskId: String(msg.taskId ?? ''),
       spaceId: typeof msg.spaceId === 'string' && msg.spaceId ? msg.spaceId : undefined,
       status: (typeof msg.status === 'string' ? msg.status : 'chat') as MobileNotifyStatus,
       isChat: Boolean(msg.isChat),
       title: String(msg.title ?? 'Moyu Agent'),
       body: String(msg.body ?? ''),
-      at: typeof msg.at === 'number' ? msg.at : Date.now()
+      at: typeof msg.at === 'number' ? msg.at : Date.now(),
+      replay: Boolean(msg.replay)
     }
     listeners.notify.forEach((fn) => fn(payload))
     return
@@ -811,7 +824,8 @@ function openWebViewSocket(url: string) {
         key: currentPairKey || currentToken,
         name: hostStore.getDeviceName(),
         clientId: hostStore.getClientId(),
-        platform: Capacitor.getPlatform()
+        platform: Capacitor.getPlatform(),
+        supportsNotifyAck: true
       })
     )
   }
@@ -1030,4 +1044,8 @@ export function decideJob(payload: Omit<MobileDecide, 'type'>): boolean {
   const ok = sendFrame(JSON.stringify({ type: 'decide', ...payload } satisfies MobileDecide))
   if (!ok) wsClient.deciding = false
   return ok
+}
+
+export function refreshQuota(): boolean {
+  return sendRaw('quota:refresh')
 }

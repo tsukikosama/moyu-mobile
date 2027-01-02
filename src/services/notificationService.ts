@@ -222,10 +222,7 @@ export async function deliverIncomingNotification(
     return
   }
 
-  const viewingSameSession = context.inWorkbench && Boolean(payload.taskId) && context.activeTaskId === payload.taskId
-  if (!viewingSameSession) {
-    context.onInAppBanner(payload)
-  }
+  context.onInAppBanner(payload)
 }
 
 export function initNotifications(onTap: (target: NotificationTapTarget) => void): () => void {
