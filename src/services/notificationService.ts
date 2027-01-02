@@ -24,7 +24,8 @@ interface LocalNotifyPlugin {
     body: string
     taskId?: string
     spaceId?: string
-  }): Promise<{ shown: boolean; reason?: string }>
+    delayMs?: number
+  }): Promise<{ shown: boolean; scheduled?: boolean; delayMs?: number; reason?: string }>
   addListener(
     eventName: 'notificationTap',
     listenerFunc: (data: { taskId?: string; spaceId?: string }) => void
@@ -140,14 +141,18 @@ export async function setNotificationsEnabled(enabled: boolean): Promise<{ enabl
   return { enabled: true, granted }
 }
 
-async function showSystemNotification(payload: Pick<MobileNotifyPayload, 'title' | 'body' | 'taskId' | 'spaceId'>): Promise<boolean> {
+async function showSystemNotification(
+  payload: Pick<MobileNotifyPayload, 'title' | 'body' | 'taskId' | 'spaceId'>,
+  delayMs?: number
+): Promise<boolean> {
   if (isNative()) {
     try {
       const res = await LocalNotify.show({
         title: payload.title,
         body: payload.body,
         taskId: payload.taskId,
-        spaceId: payload.spaceId
+        spaceId: payload.spaceId,
+        delayMs
       })
       return Boolean(res.shown)
     } catch {
@@ -203,6 +208,36 @@ export async function sendTestNotification(): Promise<{ ok: boolean; message: st
   return shown
     ? { ok: true, message: '已发送测试通知，请查看通知栏' }
     : { ok: false, message: '发送失败，请检查系统通知权限是否已开启' }
+}
+
+export async function sendDelayedTestNotification(delayMs = 5000): Promise<{ ok: boolean; message: string }> {
+  let perm = await refreshNotificationPermission()
+  if (perm !== 'granted') {
+    const granted = await requestNotificationPermission()
+    perm = await refreshNotificationPermission()
+    if (!granted && perm !== 'granted') {
+      return {
+        ok: false,
+        message: '未获得系统通知权限，请在系统设置中允许 Moyu Agent 发送通知'
+      }
+    }
+  }
+  const seconds = Math.max(1, Math.round(delayMs / 1000))
+  const payload = {
+    title: 'Moyu Agent · 后台通知测试',
+    body: '如果你在桌面或锁屏看到了这条提醒，说明后台系统通知正常可用',
+    taskId: ''
+  }
+  if (isNative()) {
+    const shown = await showSystemNotification(payload, delayMs)
+    return shown
+      ? { ok: true, message: `已预约 ${seconds} 秒后推送，请立即切回桌面或锁屏验证` }
+      : { ok: false, message: '预约测试通知失败，请检查系统通知权限是否已开启' }
+  }
+  window.setTimeout(() => {
+    void showSystemNotification(payload)
+  }, delayMs)
+  return { ok: true, message: `已预约 ${seconds} 秒后发送测试通知` }
 }
 
 export async function deliverIncomingNotification(

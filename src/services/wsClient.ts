@@ -428,6 +428,7 @@ function ensureNativeListeners() {
     if (!usingNativeTransport) return
     const nextStatus = ev.status as ConnectionStatus
     keepAliveState.serviceRunning = nextStatus !== 'idle' && nextStatus !== 'error'
+    keepAliveState.serviceStatus = nextStatus || 'idle'
     if (ev.hostUrl) wsClient.hostUrl = ev.hostUrl
     if (ev.hostName) wsClient.hostName = ev.hostName
 
@@ -489,6 +490,7 @@ function ensureNativeListeners() {
   void KeepAliveWs.addListener('wsClose', (ev) => {
     if (!usingNativeTransport) return
     keepAliveState.serviceRunning = false
+    keepAliveState.serviceStatus = 'idle'
     const wasSending = wsClient.sending
     wsClient.sending = false
     wsClient.deciding = false
@@ -537,6 +539,7 @@ async function syncNativeSnapshotOnResume() {
   try {
     const snap = await KeepAliveWs.getSnapshot()
     keepAliveState.serviceRunning = Boolean(snap.running)
+    keepAliveState.serviceStatus = snap.status || 'idle'
     if (!snap.running) {
       if (!intentionalClose && currentToken && wsClient.hostUrl) {
         openSocket(wsClient.hostUrl, '', currentToken)
@@ -571,6 +574,7 @@ export async function restoreNativeConnectionIfActive(): Promise<boolean> {
   try {
     const snap = await KeepAliveWs.getSnapshot()
     keepAliveState.serviceRunning = Boolean(snap.running)
+    keepAliveState.serviceStatus = snap.status || 'idle'
     if (!snap.running) return false
     const activeStatuses = ['connected', 'connecting', 'reconnecting', 'pending']
     if (!activeStatuses.includes(snap.status)) return false

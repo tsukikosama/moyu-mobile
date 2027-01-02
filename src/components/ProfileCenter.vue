@@ -10,12 +10,14 @@ import {
   notifyState,
   openNotificationSettings,
   requestNotificationPermission,
+  sendDelayedTestNotification,
   sendTestNotification,
   setNotificationsEnabled
 } from '@/services/notificationService'
 import {
   keepAliveState,
   refreshBatteryOptimizationStatus,
+  refreshKeepAliveStatus,
   requestIgnoreBatteryOptimizations
 } from '@/services/keepAliveService'
 import {
@@ -120,6 +122,30 @@ async function handleTestNotify() {
   emit('toast', res.message)
 }
 
+async function handleDelayedTestNotify() {
+  const res = await sendDelayedTestNotification(5000)
+  emit('toast', res.message)
+}
+
+const keepAliveServiceHint = computed(() => {
+  if (keepAliveState.serviceRunning) {
+    if (keepAliveState.serviceStatus === 'connected' || isConnected.value) {
+      return '前台保活服务运行中，后台与锁屏可接收系统提醒'
+    }
+    if (keepAliveState.serviceStatus === 'reconnecting') {
+      return '前台保活服务运行中，正在后台自动重连电脑'
+    }
+    return '前台保活服务运行中'
+  }
+  if (!keepAliveState.enabled) {
+    return '已关闭后台保活，切后台后可能无法收到推送'
+  }
+  if (!isConnected.value && !isConnecting.value) {
+    return '连接电脑后将自动启动前台保活服务'
+  }
+  return '前台服务未运行，请检查通知权限或重新连接'
+})
+
 async function handleToggleKeepAlive() {
   const next = !keepAliveState.enabled
   await setKeepAliveEnabled(next)
@@ -145,6 +171,7 @@ async function handleRequestBatteryIgnore() {
 onMounted(() => {
   if (keepAliveState.supported) {
     void refreshBatteryOptimizationStatus()
+    void refreshKeepAliveStatus()
   }
 })
 </script>
@@ -321,6 +348,18 @@ onMounted(() => {
         </div>
         <div class="setting-row">
           <div class="setting-label-col">
+            <span class="setting-label">保活服务状态</span>
+            <small class="setting-hint">{{ keepAliveServiceHint }}</small>
+          </div>
+          <span
+            class="status-badge"
+            :class="keepAliveState.serviceRunning ? 'online' : 'expired'"
+          >
+            {{ keepAliveState.serviceRunning ? '运行中' : '未运行' }}
+          </span>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label-col">
             <span class="setting-label">忽略电池优化</span>
             <small class="setting-hint">允许后台无限制运行，防止锁屏或国产系统清理后台连接</small>
           </div>
@@ -382,10 +421,18 @@ onMounted(() => {
           </div>
         </div>
         <div class="setting-row">
-          <span class="setting-label">通知通道测试</span>
-          <button type="button" class="update-check-btn" @click="handleTestNotify">
-            <span>发送测试通知</span>
-          </button>
+          <div class="setting-label-col">
+            <span class="setting-label">通知通道测试</span>
+            <small class="setting-hint">点「5 秒后测试」并立刻切回桌面或锁屏，可验证后台弹窗</small>
+          </div>
+          <div class="notify-perm-actions">
+            <button type="button" class="update-check-btn" @click="handleTestNotify">
+              <span>立即测试</span>
+            </button>
+            <button type="button" class="update-check-btn" @click="handleDelayedTestNotify">
+              <span>5 秒后测试</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

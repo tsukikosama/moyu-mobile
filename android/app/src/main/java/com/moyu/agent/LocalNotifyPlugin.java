@@ -1,6 +1,7 @@
 package com.moyu.agent;
 
 import android.Manifest;
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -8,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 
 import androidx.core.app.NotificationCompat;
@@ -23,6 +25,9 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @CapacitorPlugin(
@@ -41,6 +46,7 @@ public class LocalNotifyPlugin extends Plugin {
     private static final String EXTRA_TASK_ID = "moyu_notify_task_id";
     private static final String EXTRA_SPACE_ID = "moyu_notify_space_id";
     private static final AtomicInteger NEXT_ID = new AtomicInteger(1000);
+    private static final ScheduledExecutorService DELAY_EXECUTOR = Executors.newSingleThreadScheduledExecutor();
 
     @Override
     public void load() {
@@ -91,6 +97,7 @@ public class LocalNotifyPlugin extends Plugin {
                 NotificationManager.IMPORTANCE_HIGH
         );
         channel.setDescription(CHANNEL_DESC);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         channel.enableVibration(true);
         channel.enableLights(true);
         manager.createNotificationChannel(channel);
@@ -165,23 +172,7 @@ public class LocalNotifyPlugin extends Plugin {
         call.resolve();
     }
 
-    @PluginMethod
-    public void show(PluginCall call) {
-        ensureChannel();
-        if (!isNotificationGranted()) {
-            JSObject result = new JSObject();
-            result.put("shown", false);
-            result.put("reason", "permission_denied");
-            call.resolve(result);
-            return;
-        }
-
-        String title = call.getString("title", "Moyu Agent");
-        String body = call.getString("body", "");
-        String taskId = call.getString("taskId", "");
-        String spaceId = call.getString("spaceId", "");
-
-        Context context = getContext();
+    private int postNotification(Context context, String title, String body, String taskId, String spaceId) {
         Intent launchIntent = new Intent(context, MainActivity.class);
         launchIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (taskId != null && !taskId.isEmpty()) {
@@ -210,12 +201,73 @@ public class LocalNotifyPlugin extends Plugin {
                 .setStyle(new NotificationCompat.BigTextStyle().bigText(body != null ? body : ""))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setDefaults(NotificationCompat.DEFAULT_ALL)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent);
 
+        NotificationManagerCompat.from(context).notify(notifyId, builder.build());
+        return notifyId;
+    }
+
+    @PluginMethod
+    public void show(PluginCall call) {
+        ensureChannel();
+        if (!isNotificationGranted()) {
+            JSObject result = new JSObject();
+            result.put("shown", false);
+            result.put("reason", "permission_denied");
+            call.resolve(result);
+            return;
+        }
+
+        String title = call.getString("title", "Moyu Agent");
+        String body = call.getString("body", "");
+        String taskId = call.getString("taskId", "");
+        String spaceId = call.getString("spaceId", "");
+        Integer rawDelay = call.getInt("delayMs", 0);
+        int delayMs = rawDelay != null ? Math.max(0, Math.min(rawDelay, 60000)) : 0;
+
+        Context appContext = getContext().getApplicationContext();
+
+        if (delayMs > 0) {
+            PowerManager.WakeLock wakeLock = null;
+            try {
+                PowerManager pm = (PowerManager) appContext.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MoyuAgent::DelayedNotifyLock");
+                    wakeLock.setReferenceCounted(false);
+                    wakeLock.acquire(delayMs + 3000L);
+                }
+            } catch (Exception ignored) {
+                wakeLock = null;
+            }
+            final PowerManager.WakeLock heldLock = wakeLock;
+            DELAY_EXECUTOR.schedule(() -> {
+                try {
+                    postNotification(appContext, title, body, taskId, spaceId);
+                } catch (SecurityException ignored) {
+                    // Permission revoked before scheduled delivery
+                } finally {
+                    try {
+                        if (heldLock != null && heldLock.isHeld()) {
+                            heldLock.release();
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            }, delayMs, TimeUnit.MILLISECONDS);
+
+            JSObject result = new JSObject();
+            result.put("shown", true);
+            result.put("scheduled", true);
+            result.put("delayMs", delayMs);
+            call.resolve(result);
+            return;
+        }
+
         try {
-            NotificationManagerCompat.from(context).notify(notifyId, builder.build());
+            int notifyId = postNotification(appContext, title, body, taskId, spaceId);
             JSObject result = new JSObject();
             result.put("shown", true);
             result.put("id", notifyId);

@@ -94,7 +94,8 @@ export const keepAliveState = reactive({
   supported: isAndroidNative(),
   enabled: readStoredEnabled(),
   ignoringBatteryOptimizations: false,
-  serviceRunning: false
+  serviceRunning: false,
+  serviceStatus: 'idle' as string
 })
 
 export function isNativeKeepAliveActive(): boolean {
@@ -112,6 +113,20 @@ export async function syncNativeNotifyEnabled(enabled: boolean): Promise<void> {
     await KeepAliveWs.setNotifyEnabled({ enabled })
   } catch {
     // ignore
+  }
+}
+
+export async function refreshKeepAliveStatus(): Promise<boolean> {
+  if (!keepAliveState.supported) return false
+  try {
+    const snap = await KeepAliveWs.getSnapshot()
+    keepAliveState.serviceRunning = Boolean(snap.running)
+    keepAliveState.serviceStatus = snap.status || 'idle'
+    return keepAliveState.serviceRunning
+  } catch {
+    keepAliveState.serviceRunning = false
+    keepAliveState.serviceStatus = 'idle'
+    return false
   }
 }
 
