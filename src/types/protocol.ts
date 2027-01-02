@@ -44,10 +44,23 @@ export interface MobileEngine extends MobileOption {
   cli?: boolean
 }
 
+export interface AgentModel {
+  id: string
+  name: string
+  efforts: string[]
+  default?: boolean
+}
+
+export interface ModelChoice {
+  model: string
+  effort?: string
+}
+
 export interface MobileTeam extends MobileOption {
   roles: string[]
   hasLead?: boolean
   roleEngines?: string[]
+  roleChoices?: (ModelChoice | undefined)[]
   roleReadOnly?: boolean[]
 }
 
@@ -66,6 +79,8 @@ export interface MobileQuotaWindow {
   label: string
   remaining: number
   resetsAt?: number
+  group?: string
+  models?: string[]
 }
 
 export interface MobileSubscriptionQuota {
@@ -84,17 +99,22 @@ export interface MobileState {
   engines: MobileEngine[]
   jobs: MobileJob[]
   subscriptions?: MobileSubscriptionQuota[]
+  catalogs?: Record<string, AgentModel[]>
+  catalogLoading?: Record<string, boolean>
 }
 
 export interface MobileStep {
   task: string
   role: number
   result?: string
+  status?: 'pending' | 'running' | 'done' | 'failed'
 }
 
 export interface MobileTurn {
   role: number
   name: string
+  engine?: string
+  model?: string
   question?: string
   answer?: string
   error?: string
@@ -111,6 +131,10 @@ export interface MobileDetail {
   directProject?: number
   projectPath?: string
   roles: string[]
+  roleEngines?: string[]
+  roleChoices?: (ModelChoice | undefined)[]
+  roleReadOnly?: boolean[]
+  activeSteps?: number[]
   steps: MobileStep[]
   pendingChats?: { role: number; text: string }[]
   output?: string

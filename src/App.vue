@@ -20,9 +20,11 @@ import {
   isPhaseLocked,
   isPhaseRunning,
   phaseLabels,
+  type AgentModel,
   type MobileAttachment,
   type MobileDecideAction,
   type MobileNotifyPayload,
+  type MobileQuotaWindow,
   type MobileSubscriptionQuota
 } from '@/types/protocol'
 import type { MobileModule } from '@/modules/registry'
@@ -60,6 +62,7 @@ const taskMode = ref<'auto' | 'review'>('auto')
 const selectedId = ref('')
 const teamId = ref('')
 const roleIndex = ref(0)
+const roleManuallyPicked = ref(false)
 const engineId = ref('')
 const isTask = ref(false)
 const drafts = ref<Record<string, string>>({})
@@ -146,6 +149,256 @@ const currentJob = computed(() => currentJobs.value.find((j) => j.id === selecte
 const currentTeam = computed(() => state.value?.teams.find((t) => t.id === teamId.value))
 const currentRoles = computed(() => detail.value?.roles ?? currentTeam.value?.roles ?? [])
 const spaceTitle = computed(() => currentSpace.value?.name ?? 'Agent 工作台')
+const catalogs = computed<Record<string, AgentModel[]>>(() => state.value?.catalogs ?? {})
+
+function engineLabel(id?: string) {
+  if (!id) return ''
+  return state.value?.engines.find((e) => e.id === id)?.name ?? id
+}
+
+function modelDisplayName(engId?: string, modelId?: string) {
+  if (!modelId) return ''
+  if (engId) {
+    const list = catalogs.value[engId]
+    const found = list?.find((m) => m.id === modelId)
+    if (found?.name) return found.name
+    if (engId === 'agy') {
+      const stripped = modelId.replace(/-(low|medium|high|xhigh|max|ultra)$/i, '')
+      if (stripped !== modelId) {
+        const base = list?.find((m) => m.id === stripped)
+        if (base?.name) return base.name
+      }
+    }
+  }
+  return modelId
+}
+
+function normalizeQuotaToken(text?: string) {
+  return (text ?? '')
+    .toLowerCase()
+    .replace(/\((low|medium|high|xhigh|max|ultra)\)/gi, '')
+    .replace(/[-_\s]+(low|medium|high|xhigh|max|ultra)$/i, '')
+    .replace(/[-_./()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function windowMatchesModel(subId: string, win: MobileQuotaWindow, modelId: string, modelName: string): boolean {
+  if (subId === 'codex') return true
+  if (subId !== 'agy') return true
+  const normId = normalizeQuotaToken(modelId)
+  const normName = normalizeQuotaToken(modelName)
+  if (!normId && !normName) return true
+
+  if (win.models?.length) {
+    for (const candidate of win.models) {
+      const normCandidate = normalizeQuotaToken(candidate)
+      if (!normCandidate) continue
+      if (
+        (normName && (normCandidate === normName || normName.includes(normCandidate) || normCandidate.includes(normName))) ||
+        (normId && (normCandidate === normId || normId.includes(normCandidate) || normCandidate.includes(normId)))
+      ) {
+        return true
+      }
+    }
+  }
+
+  const groupText = normalizeQuotaToken(win.group || win.label)
+  const target = `${normId} ${normName}`.trim()
+  if (/\b(claude|gpt|openai|o1|o3|o4|sonnet|opus|haiku)\b/.test(target)) {
+    return groupText.includes('claude') || groupText.includes('gpt')
+  }
+  if (/\b(gemini|orchestrator|neon|carbon|helium|hydrogen)\b/.test(target)) {
+    return groupText.includes('gemini')
+  }
+  return false
+}
+
+function resolveLastTurnModel(engId: string, rIdx: number) {
+  const turns = detail.value?.turns
+  if (!turns?.length || !engId) return ''
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const t = turns[i]
+    if (t.role === rIdx && t.engine === engId && t.model) return t.model
+  }
+  return ''
+}
+
+const activeQuotaRole = computed(() => {
+  if (currentJob.value?.chatRole != null) return currentJob.value.chatRole
+  if (roleManuallyPicked.value) return roleIndex.value
+  const activeSteps = detail.value?.activeSteps ?? []
+  if (activeSteps.length) {
+    const stepRole = detail.value?.steps[activeSteps[0]]?.role
+    if (typeof stepRole === 'number') return stepRole
+  }
+  const runningStep = detail.value?.steps.find((s) => s.status === 'running')
+  if (runningStep && typeof runningStep.role === 'number') return runningStep.role
+  const turns = detail.value?.turns
+  const lastTurn = turns?.[turns.length - 1]
+  if (lastTurn && typeof lastTurn.role === 'number') return lastTurn.role
+  return roleIndex.value
+})
+
+const activeQuotaContext = computed(() => {
+  if (selectedId.value) {
+    if (!detail.value) {
+      return { engineId: '', modelId: '', modelName: '' }
+    }
+    const rIdx = activeQuotaRole.value
+    const engId = detail.value.roleEngines?.[rIdx] ?? ''
+    const modelId =
+      detail.value.roleChoices?.[rIdx]?.model ||
+      resolveLastTurnModel(engId, rIdx) ||
+      catalogs.value[engId]?.find((m) => m.default)?.id ||
+      ''
+    return {
+      engineId: engId,
+      modelId,
+      modelName: modelDisplayName(engId, modelId)
+    }
+  }
+  if (!isTask.value) {
+    const engId = engineId.value || currentTeam.value?.roleEngines?.[roleIndex.value] || ''
+    const roleDefaultChoice =
+      !engineId.value || engineId.value === currentTeam.value?.roleEngines?.[roleIndex.value]
+        ? currentTeam.value?.roleChoices?.[roleIndex.value]
+        : undefined
+    const modelId = roleDefaultChoice?.model || catalogs.value[engId]?.find((m) => m.default)?.id || ''
+    return {
+      engineId: engId,
+      modelId,
+      modelName: modelDisplayName(engId, modelId)
+    }
+  }
+  const engId = currentTeam.value?.roleEngines?.[0] || ''
+  const modelId =
+    currentTeam.value?.roleChoices?.[0]?.model ||
+    catalogs.value[engId]?.find((m) => m.default)?.id ||
+    ''
+  return {
+    engineId: engId,
+    modelId,
+    modelName: modelDisplayName(engId, modelId)
+  }
+})
+
+function shortEnginePillLabel(engId: string) {
+  if (engId === 'claude') return 'Claude'
+  if (engId === 'workbuddy') return 'CodeBuddy'
+  if (engId === 'opencode') return 'OpenCode'
+  if (engId === 'gemini') return 'Gemini'
+  const cleaned = engineLabel(engId).replace(/\s*·\s*CLI$/i, '').trim() || engId
+  return cleaned.length > 10 ? cleaned.slice(0, 10) : cleaned
+}
+
+function shortQuotaPillLabel(
+  sub: MobileSubscriptionQuota,
+  matchedWin: MobileQuotaWindow | undefined,
+  modelId: string,
+  modelName: string
+) {
+  if (sub.id === 'codex') return 'Codex'
+  const group = matchedWin?.group?.trim() || ''
+  const target = `${modelId} ${modelName}`.toLowerCase()
+  if (group) {
+    if (/gemini/i.test(group)) return 'Gemini'
+    if (/claude/i.test(group) && /gpt/i.test(group)) {
+      if (target.includes('claude') || target.includes('sonnet') || target.includes('opus') || target.includes('haiku')) {
+        return 'Claude'
+      }
+      if (target.includes('gpt') || target.includes('openai')) return 'GPT'
+      return 'Claude/GPT'
+    }
+    return group.length > 10 ? group.slice(0, 10) : group
+  }
+  if (target.includes('claude') || target.includes('sonnet') || target.includes('opus') || target.includes('haiku')) {
+    return 'Claude'
+  }
+  if (target.includes('gemini') || target.includes('orchestrator')) return 'Gemini'
+  return 'AGY'
+}
+
+const orderedSubscriptions = computed(() => {
+  const engId = activeQuotaContext.value.engineId
+  if (!engId) return subscriptions.value
+  return [...subscriptions.value].sort((a, b) => {
+    const aCurrent = a.id === engId ? 0 : 1
+    const bCurrent = b.id === engId ? 0 : 1
+    return aCurrent - bCurrent
+  })
+})
+
+const headerQuota = computed(() => {
+  const { engineId: engId, modelId, modelName } = activeQuotaContext.value
+  const matchedSub = engId ? subscriptions.value.find((s) => s.id === engId) : undefined
+  if (matchedSub) {
+    const activeWindows = matchedSub.windows.filter((w) => !w.resetsAt || w.resetsAt > nowTs.value)
+    const modelWindows = activeWindows.filter((w) => windowMatchesModel(matchedSub.id, w, modelId, modelName))
+    const pool = modelWindows.length ? modelWindows : activeWindows
+    let minWin: MobileQuotaWindow | undefined
+    for (const w of pool) {
+      if (!minWin || w.remaining < minWin.remaining) minWin = w
+    }
+    const label = shortQuotaPillLabel(matchedSub, minWin, modelId, modelName)
+    const remaining = minWin ? minWin.remaining : null
+    const subject = modelName || matchedSub.name
+    const title =
+      remaining !== null
+        ? `当前模型（${subject}）剩余额度 ${formatPercent(remaining)}%（${minWin!.label}），点击查看全部额度`
+        : matchedSub.loading
+          ? `正在查询 ${subject} 的剩余额度…`
+          : `${subject} 暂无可用额度数据，点击查看全部额度`
+    return {
+      label,
+      remaining,
+      loading: Boolean(matchedSub.loading),
+      low: remaining !== null && remaining < 20,
+      matchedCurrent: true,
+      unsupported: false,
+      title
+    }
+  }
+
+  if (engId) {
+    const engineText = engineLabel(engId)
+    return {
+      label: shortEnginePillLabel(engId),
+      remaining: null,
+      loading: false,
+      low: false,
+      matchedCurrent: false,
+      unsupported: true,
+      title: `当前使用的 ${engineText} 暂无订阅额度统计，点击查看全部订阅额度`
+    }
+  }
+
+  const remaining = lowestQuota.value
+  const title =
+    remaining !== null
+      ? `订阅剩余额度最低 ${formatPercent(remaining)}%，点击查看详情`
+      : '查看订阅剩余额度'
+  return {
+    label: '额度',
+    remaining,
+    loading: quotaRefreshing.value,
+    low: remaining !== null && remaining < 20,
+    matchedCurrent: false,
+    unsupported: false,
+    title
+  }
+})
+
+const quotaDialogContextText = computed(() => {
+  const { engineId: engId, modelName } = activeQuotaContext.value
+  if (!engId) return ''
+  const engineText = engineLabel(engId)
+  const matched = subscriptions.value.some((s) => s.id === engId)
+  if (matched) {
+    return modelName ? `当前使用：${engineText} · ${modelName}` : `当前使用：${engineText}`
+  }
+  return `当前使用：${engineText}（该 Agent 暂无订阅额度统计）`
+})
 
 const draftKey = computed(() => selectedId.value || `${spaceId.value}:${isTask.value ? 'task' : 'chat'}`)
 const messageText = computed({
@@ -258,6 +511,7 @@ function selectSession(id = '') {
   selectedId.value = id
   const found = currentJobs.value.find((j) => j.id === id)
   roleIndex.value = found?.chatRole ?? 0
+  roleManuallyPicked.value = false
   wsClient.error = ''
   pinned.value = true
   watchJob(id)
@@ -295,6 +549,11 @@ function changeSpace(id: string) {
   spaceId.value = id
   syncDefaultProject(true)
   selectSession('')
+}
+
+function onComposerRoleUpdate(nextRole: number) {
+  roleIndex.value = nextRole
+  if (selectedId.value) roleManuallyPicked.value = true
 }
 
 function goConnect() {
@@ -768,13 +1027,21 @@ onBeforeUnmount(() => {
               v-if="subscriptions.length"
               type="button"
               class="quota-pill"
-              :class="{ 'is-low': lowestQuota !== null && lowestQuota < 20, 'is-loading': quotaRefreshing }"
-              aria-label="查看订阅剩余额度"
+              :class="{
+                'is-current': headerQuota.matchedCurrent,
+                'is-low': headerQuota.low,
+                'is-loading': headerQuota.loading,
+                'is-unsupported': headerQuota.unsupported
+              }"
+              :title="headerQuota.title"
+              :aria-label="headerQuota.title"
               @click="quotaSheetOpen = true"
             >
-              <span>额度</span>
-              <strong v-if="lowestQuota !== null">{{ formatPercent(lowestQuota) }}%</strong>
-              <strong v-else-if="quotaRefreshing">…</strong>
+              <span>{{ headerQuota.label }}</span>
+              <strong v-if="headerQuota.remaining !== null">{{ formatPercent(headerQuota.remaining) }}%</strong>
+              <strong v-else-if="headerQuota.loading">…</strong>
+              <strong v-else-if="headerQuota.unsupported">无统计</strong>
+              <strong v-else>--</strong>
             </button>
             <button v-if="selectedId" type="button" class="icon-btn" aria-label="历史会话" @click="drawerOpen = true">
               <AppIcon name="menu" :size="19" />
@@ -883,7 +1150,8 @@ onBeforeUnmount(() => {
         <ComposerBar
           ref="composerBarRef"
           v-model="messageText"
-          v-model:role="roleIndex"
+          :role="roleIndex"
+          @update:role="onComposerRoleUpdate"
           :class="{ 'above-tabs': showBottomTabs }"
           :roles="currentRoles"
           :show-role-picker="!!(currentJob && currentJob.chatRole == null && currentJob.phase !== 'question')"
@@ -916,9 +1184,13 @@ onBeforeUnmount(() => {
     <ChangelogSheet @toast="showToast" />
     <QuotaSheet
       :open="quotaSheetOpen"
-      :subscriptions="subscriptions"
+      :subscriptions="orderedSubscriptions"
       :online="online"
       :refreshing="quotaRefreshing"
+      :active-engine-id="activeQuotaContext.engineId"
+      :active-model-id="activeQuotaContext.modelId"
+      :active-model-name="activeQuotaContext.modelName"
+      :context-text="quotaDialogContextText"
       @close="quotaSheetOpen = false"
       @refresh="handleRefreshQuota"
     />

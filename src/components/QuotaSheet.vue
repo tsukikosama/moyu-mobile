@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import type { MobileSubscriptionQuota } from '@/types/protocol'
+import type { MobileQuotaWindow, MobileSubscriptionQuota } from '@/types/protocol'
 import AppIcon from './AppIcon.vue'
 
-defineProps<{
+const props = defineProps<{
   open: boolean
   subscriptions: MobileSubscriptionQuota[]
   online: boolean
   refreshing: boolean
+  activeEngineId?: string
+  activeModelId?: string
+  activeModelName?: string
+  contextText?: string
 }>()
 
 const emit = defineEmits<{
@@ -33,6 +37,56 @@ function formatResetTime(ts?: number) {
 function formatUpdatedAt(ts?: number) {
   if (!ts) return ''
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+function normalizeQuotaToken(text?: string) {
+  return (text ?? '')
+    .toLowerCase()
+    .replace(/\((low|medium|high|xhigh|max|ultra)\)/gi, '')
+    .replace(/[-_\s]+(low|medium|high|xhigh|max|ultra)$/i, '')
+    .replace(/[-_./()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function windowMatchesModel(subId: string, win: MobileQuotaWindow, modelId: string, modelName: string): boolean {
+  if (subId === 'codex') return true
+  if (subId !== 'agy') return true
+  const normId = normalizeQuotaToken(modelId)
+  const normName = normalizeQuotaToken(modelName)
+  if (!normId && !normName) return true
+
+  if (win.models?.length) {
+    for (const candidate of win.models) {
+      const normCandidate = normalizeQuotaToken(candidate)
+      if (!normCandidate) continue
+      if (
+        (normName && (normCandidate === normName || normName.includes(normCandidate) || normCandidate.includes(normName))) ||
+        (normId && (normCandidate === normId || normId.includes(normCandidate) || normCandidate.includes(normId)))
+      ) {
+        return true
+      }
+    }
+  }
+
+  const groupText = normalizeQuotaToken(win.group || win.label)
+  const target = `${normId} ${normName}`.trim()
+  if (/\b(claude|gpt|openai|o1|o3|o4|sonnet|opus|haiku)\b/.test(target)) {
+    return groupText.includes('claude') || groupText.includes('gpt')
+  }
+  if (/\b(gemini|orchestrator|neon|carbon|helium|hydrogen)\b/.test(target)) {
+    return groupText.includes('gemini')
+  }
+  return false
+}
+
+function isCurrentSub(sub: MobileSubscriptionQuota) {
+  return Boolean(props.activeEngineId && sub.id === props.activeEngineId)
+}
+
+function isCurrentWindow(sub: MobileSubscriptionQuota, win: MobileQuotaWindow) {
+  if (!isCurrentSub(sub)) return false
+  return windowMatchesModel(sub.id, win, props.activeModelId ?? '', props.activeModelName ?? '')
 }
 </script>
 
@@ -77,14 +131,22 @@ function formatUpdatedAt(ts?: number) {
           </header>
 
           <div class="quota-sheet-body">
+            <p v-if="contextText" class="quota-context-note">{{ contextText }}</p>
+
             <div v-if="!subscriptions.length" class="quota-empty">
               暂无订阅额度信息，请确认电脑端已升级至最新版本并登录订阅账号。
             </div>
 
-            <section v-for="item in subscriptions" :key="item.id" class="quota-card">
+            <section
+              v-for="item in subscriptions"
+              :key="item.id"
+              class="quota-card"
+              :class="{ 'is-current': isCurrentSub(item) }"
+            >
               <div class="quota-card-head">
                 <div class="quota-card-title">
                   <strong>{{ item.name }}</strong>
+                  <span v-if="isCurrentSub(item)" class="quota-current-badge">当前使用</span>
                   <span v-if="item.plan" class="quota-plan-badge">{{ item.plan }}</span>
                 </div>
                 <small v-if="item.loading" class="quota-updated">查询中…</small>
@@ -97,9 +159,17 @@ function formatUpdatedAt(ts?: number) {
                 {{ item.error || '当前账号未返回订阅额度' }}
               </p>
 
-              <div v-for="(quota, i) in item.windows" :key="i" class="quota-item">
+              <div
+                v-for="(quota, i) in item.windows"
+                :key="i"
+                class="quota-item"
+                :class="{ 'is-current': isCurrentWindow(item, quota) }"
+              >
                 <div class="quota-row">
-                  <span>{{ quota.label }}</span>
+                  <span class="quota-label-wrap">
+                    <span>{{ quota.label }}</span>
+                    <span v-if="isCurrentWindow(item, quota)" class="quota-window-badge">当前模型</span>
+                  </span>
                   <strong :class="{ 'is-low': quota.remaining < 20 }">
                     剩余 {{ formatPercent(quota.remaining) }}%
                   </strong>
