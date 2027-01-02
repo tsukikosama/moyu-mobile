@@ -121,7 +121,16 @@ export interface MobileDetail {
   turns: MobileTurn[]
 }
 
+export interface MobileAttachment {
+  id: string
+  name: string
+  size: number
+  mime: string
+}
+
 export interface MobileSend {
+  parallelSession?: boolean
+  attachments?: MobileAttachment[]
   type: 'send'
   job: string
   space: string

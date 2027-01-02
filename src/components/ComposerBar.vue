@@ -20,6 +20,9 @@ const props = defineProps<{
   showRolePicker: boolean
   disabled: boolean
   sending: boolean
+  preview?: string
+  imageReady: boolean
+  canAttach: boolean
   running: boolean
   locked: boolean
   lockedLabel: string
@@ -31,6 +34,9 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   'update:role': [value: number]
+  image: [file: File]
+  removeImage: []
+  stop: []
   submit: []
   toast: [message: string]
   'open-model-sheet': []
@@ -120,8 +126,14 @@ function onInput(e: Event) {
   autoResize()
 }
 
+const imageInput = ref<HTMLInputElement>()
+function chooseImage(event: Event) {
+  const input = event.target as HTMLInputElement
+  if (input.files?.[0]) emit('image', input.files[0])
+  input.value = ''
+}
 function onSubmit() {
-  if (isVoiceActive.value || props.disabled || props.sending || !props.modelValue.trim()) return
+  if (isVoiceActive.value || props.disabled || props.sending || props.running || (!props.modelValue.trim() && !props.imageReady)) return
   emit('submit')
 }
 
@@ -245,6 +257,11 @@ defineExpose({ handleBack })
           </div>
         </div>
       </Transition>
+      <div v-if="preview" class="image-attachment">
+        <img :src="preview" alt="待发送图片" width="56" height="56" style="object-fit: contain" />
+        <span v-if="!imageReady">上传中…</span>
+        <button type="button" :disabled="sending" @click="emit('removeImage')">移除图片</button>
+      </div>
       <div class="compose-box" :class="{ recording: isVoiceActive }">
         <button
           type="button"
@@ -257,6 +274,9 @@ defineExpose({ handleBack })
           <AppIcon :name="isVoiceActive ? 'stop' : 'mic'" :size="18" />
           <span v-if="needsModelBadge && !isVoiceActive" class="mic-badge-dot" aria-hidden="true"></span>
         </button>
+        <input ref="imageInput" hidden type="file" accept="image/*" @change="chooseImage" />
+        <button v-if="canAttach && !running" class="mic-circle" type="button" aria-label="添加图片"
+          :disabled="disabled || sending" @click="imageInput?.click()">图片</button>
         <textarea
           ref="textareaRef"
           :value="modelValue"
@@ -277,11 +297,14 @@ defineExpose({ handleBack })
           <AppIcon name="close" :size="14" />
         </button>
         <button
-          type="submit"
+          v-if="running" type="button" class="send-circle ready" aria-label="停止生成"
+          :disabled="disabled" @click="emit('stop')"><AppIcon name="stop" :size="18" /></button>
+        <button
+          v-else type="submit"
           class="send-circle"
-          :class="{ ready: !disabled && !sending && !isVoiceActive && modelValue.trim(), queueing: running }"
-          :disabled="disabled || sending || isVoiceActive || !modelValue.trim()"
-          :aria-label="running ? '排队发送' : '发送消息'"
+          :class="{ ready: !disabled && !sending && !isVoiceActive && (modelValue.trim() || imageReady) }"
+          :disabled="disabled || sending || isVoiceActive || (!modelValue.trim() && !imageReady) || (!!preview && !imageReady)"
+          aria-label="发送消息"
         >
           <AppIcon name="send" :size="18" />
         </button>

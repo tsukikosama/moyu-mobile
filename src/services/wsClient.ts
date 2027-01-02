@@ -2,6 +2,7 @@ import { reactive } from 'vue'
 import { Capacitor } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import type {
+  MobileAttachment,
   MobileDecide,
   MobileDetail,
   MobileNotifyPayload,
@@ -140,7 +141,19 @@ function sendFrame(payload: string): boolean {
     return false
   }
   if (usingNativeTransport) {
-    void KeepAliveWs.send({ data: payload }).catch(() => {})
+    void KeepAliveWs.send({ data: payload })
+      .then((res) => {
+        if (res && res.ok === false) {
+          if (wsClient.sending) {
+            wsClient.sending = false
+            wsClient.error = '连接已断开，正在重连，请稍后重试。'
+          }
+          if (wsClient.deciding) {
+            wsClient.deciding = false
+          }
+        }
+      })
+      .catch(() => {})
     return true
   }
   if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -191,6 +204,7 @@ let retryTimer: number | undefined
 let connectTimer: number | undefined
 let heartbeatTimer: number | undefined
 let pongTimer: number | undefined
+let pongDeadline = 0
 let graceTimer: number | undefined
 let retryAttempt = 0
 let intentionalClose = false
@@ -247,6 +261,7 @@ function clearHeartbeat() {
     window.clearTimeout(pongTimer)
     pongTimer = undefined
   }
+  pongDeadline = 0
 }
 
 function clearAllTimers() {
@@ -281,6 +296,7 @@ function handleIncomingPayload(
     window.clearTimeout(pongTimer)
     pongTimer = undefined
   }
+  pongDeadline = 0
   if (msg.type === 'pong') {
     return
   }
@@ -556,6 +572,7 @@ async function syncNativeSnapshotOnResume() {
       if (snap.lastStateMessage) {
         handleIncomingPayload(snap.lastStateMessage, snap.hostUrl || wsClient.hostUrl)
       }
+      if (watchedJobId) sendFrame(JSON.stringify({ type: 'watch', job: watchedJobId }))
     } else if (snap.status === 'reconnecting' || snap.status === 'connecting') {
       startGracePeriod()
       wsClient.status = snap.status as ConnectionStatus
@@ -639,11 +656,32 @@ function scheduleRetry(url: string) {
   retryTimer = window.setTimeout(() => openSocket(targetUrl, '', currentToken), delay)
 }
 
+function schedulePongTimeout(timeoutMs: number) {
+  if (pongTimer !== undefined) {
+    window.clearTimeout(pongTimer)
+  }
+  pongDeadline = Date.now() + timeoutMs
+  pongTimer = window.setTimeout(() => {
+    pongTimer = undefined
+    pongDeadline = 0
+    reconnectNow()
+  }, timeoutMs)
+}
+
 function sendPing(timeoutMs: number) {
   if (!socket || socket.readyState !== WebSocket.OPEN || wsClient.status !== 'connected') return
   if (pongTimer !== undefined) {
-    window.clearTimeout(pongTimer)
-    pongTimer = undefined
+    const now = Date.now()
+    if (pongDeadline > 0 && now >= pongDeadline) {
+      pongTimer = undefined
+      pongDeadline = 0
+      reconnectNow()
+      return
+    }
+    if (now + timeoutMs < pongDeadline) {
+      schedulePongTimeout(timeoutMs)
+    }
+    return
   }
   try {
     socket.send(JSON.stringify({ type: 'ping' }))
@@ -651,18 +689,15 @@ function sendPing(timeoutMs: number) {
     reconnectNow()
     return
   }
-  pongTimer = window.setTimeout(() => {
-    pongTimer = undefined
-    reconnectNow()
-  }, timeoutMs)
+  schedulePongTimeout(timeoutMs)
 }
 
 function startHeartbeat() {
   clearHeartbeat()
   if (!wsClient.capabilities.includes('ping')) return
   heartbeatTimer = window.setInterval(() => {
-    if (!appActive || document.hidden) return
-    sendPing(PONG_TIMEOUT_MS)
+    const timeoutMs = !appActive || document.hidden ? PONG_TIMEOUT_MS * 2 : PONG_TIMEOUT_MS
+    sendPing(timeoutMs)
   }, HEARTBEAT_INTERVAL_MS)
 }
 
@@ -1026,6 +1061,26 @@ export function watchJob(id: string) {
   if (wsClient.status === 'connected') {
     sendFrame(JSON.stringify({ type: 'watch', job: id }))
   }
+}
+
+export async function uploadChatImage(file: File): Promise<MobileAttachment> {
+  if (!file.type.startsWith('image/') || file.size > 20 * 1024 * 1024) {
+    throw Error('请选择 20 MB 以内的图片')
+  }
+  const response = await fetch(new URL('/api/upload', wsClient.hostUrl), {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + currentToken,
+      'X-File-Name': encodeURIComponent(file.name),
+      'Content-Type': file.type,
+      'ngrok-skip-browser-warning': '1',
+      'X-Tunnel-Skip-AntiPhishing-Page': '1'
+    },
+    body: file
+  })
+  const result = await response.json()
+  if (!response.ok || !result.file?.id) throw Error(result.error || '图片上传失败')
+  return result.file
 }
 
 export function sendMessage(payload: Omit<MobileSend, 'type'>): boolean {

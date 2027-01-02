@@ -12,6 +12,7 @@ import {
   refreshQuota,
   restoreNativeConnectionIfActive,
   sendMessage,
+  uploadChatImage,
   watchJob,
   wsClient
 } from '@/services/wsClient'
@@ -19,6 +20,7 @@ import {
   isPhaseLocked,
   isPhaseRunning,
   phaseLabels,
+  type MobileAttachment,
   type MobileDecideAction,
   type MobileNotifyPayload,
   type MobileSubscriptionQuota
@@ -161,7 +163,7 @@ const lockedLabel = computed(() =>
 
 const placeholder = computed(() => {
   if (currentJob.value?.phase === 'question') return '输入澄清回复…'
-  if (running.value) return '回复结束后自动发送…'
+  if (running.value) return '生成中，可切换或新建会话…'
   if (isTask.value && !selectedId.value) return '描述任务目标…'
   return '输入消息…'
 })
@@ -339,9 +341,31 @@ function handleSendToWorkbench(content: string) {
   showToast('已填入 Agent 工作台草稿')
 }
 
+const images = ref<Record<string, { preview: string; file?: MobileAttachment }>>({})
+const imageKey = computed(() => wsClient.hostUrl + ':' + draftKey.value)
+function removeImage(key = imageKey.value) {
+  if (images.value[key]) URL.revokeObjectURL(images.value[key].preview)
+  delete images.value[key]
+}
+async function pickImage(file: File) {
+  const key = imageKey.value
+  removeImage(key)
+  const preview = URL.createObjectURL(file)
+  images.value[key] = { preview }
+  try {
+    const attachment = await uploadChatImage(file)
+    if (images.value[key]?.preview === preview) images.value[key].file = attachment
+  } catch (error) {
+    if (images.value[key]?.preview === preview) removeImage(key)
+    showToast(error instanceof Error ? error.message : '图片上传失败')
+  }
+}
+onBeforeUnmount(() => Object.keys(images.value).forEach(key => removeImage(key)))
+
 function handleSubmit() {
   const text = messageText.value.trim()
-  if (!text || !online.value) return
+  const image = images.value[imageKey.value]
+  if ((!text && !image?.file) || (image && !image.file) || !online.value || running.value) return
 
   if (detail.value && currentJob.value?.phase === 'question') {
     const ok = decideJob({
@@ -355,6 +379,8 @@ function handleSubmit() {
   }
 
   const ok = sendMessage({
+    parallelSession: true,
+    attachments: image?.file ? [image.file] : undefined,
     job: selectedId.value,
     space: spaceId.value,
     team: teamId.value,
@@ -428,6 +454,7 @@ const offNotify = onWsEvent('notify', (payload) => {
 })
 
 const offSent = onWsEvent('sent', (id) => {
+  removeImage()
   messageText.value = ''
   if (id && id !== selectedId.value) {
     selectSession(id)
@@ -802,6 +829,12 @@ onBeforeUnmount(() => {
           :disabled="!online || !spaceId || (selectedId ? !detail : !currentRoles.length)"
           :sending="wsClient.sending"
           :running="running"
+          :preview="images[imageKey]?.preview"
+          :image-ready="!!images[imageKey]?.file"
+          :can-attach="currentJob?.phase !== 'question'"
+          @image="pickImage"
+          @remove-image="removeImage()"
+          @stop="handleDecide('pause')"
           :locked="locked"
           :locked-label="lockedLabel"
           :placeholder="placeholder"

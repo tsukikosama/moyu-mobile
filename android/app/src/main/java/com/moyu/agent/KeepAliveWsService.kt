@@ -101,7 +101,7 @@ class KeepAliveWsService : Service() {
         private const val FAST_CONNECT_TIMEOUT_MS = 4000L
         private const val HEARTBEAT_INTERVAL_MS = 25000L
         private const val ALARM_HEARTBEAT_INTERVAL_MS = 45000L
-        private const val STALE_ACTIVITY_THRESHOLD_MS = 90000L
+        private const val STALE_ACTIVITY_THRESHOLD_MS = 65000L
         private const val PONG_TIMEOUT_MS = 8000L
         private const val QUICK_PING_TIMEOUT_MS = 3500L
         private const val CLOSE_USER_DISCONNECT = 4999
@@ -265,6 +265,8 @@ class KeepAliveWsService : Service() {
     private var authedOnCurrentSocket: Boolean = false
     private var lastStateMessage: String? = null
     private var lastActivityElapsedMs: Long = 0L
+    private var awaitingPongSinceElapsedMs: Long = 0L
+    private var awaitingPongDeadlineElapsedMs: Long = 0L
     private val seenNotifyIds: LinkedHashSet<String> = LinkedHashSet()
 
     private var networkCallbackRegistered = false
@@ -316,7 +318,7 @@ class KeepAliveWsService : Service() {
                 status = "error"
                 error = "后台保活服务启动失败：${e.message ?: "系统限制"}"
                 notice = ""
-                emitStatusLocked()
+                emitStatusLocked(updateNotification = false)
             }
             stopSelf()
             return START_NOT_STICKY
@@ -441,6 +443,7 @@ class KeepAliveWsService : Service() {
             "pending" -> "等待电脑端确认配对…"
             "reconnecting" -> "连接中断，后台自动重连中…"
             "connecting" -> "正在连接 $hostLabel…"
+            "error" -> "连接异常，请打开应用重新连接"
             else -> "后台连接服务运行中"
         }
 
@@ -680,6 +683,10 @@ class KeepAliveWsService : Service() {
             override fun onAvailable(network: Network) {
                 handleNetworkAvailable()
             }
+
+            override fun onLost(network: Network) {
+                handleNetworkLost()
+            }
         }
         try {
             val req = NetworkRequest.Builder()
@@ -714,6 +721,23 @@ class KeepAliveWsService : Service() {
                 retryAttempt = 0
                 val target = currentUrl.ifEmpty { candidateUrls.first() }
                 openSocketLocked(target)
+            }
+        }
+    }
+
+    private fun handleNetworkLost() {
+        synchronized(lock) {
+            if (intentionalClose || currentToken.isEmpty() || candidateUrls.isEmpty()) return
+            val ws = activeSocket ?: return
+            if (status != "connected") return
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val activeNet = cm?.activeNetwork
+            val caps = activeNet?.let { cm.getNetworkCapabilities(it) }
+            val hasInternet = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            if (!hasInternet) {
+                handleHeartbeatTimeoutLocked(ws)
+            } else {
+                sendPingLocked(QUICK_PING_TIMEOUT_MS)
             }
         }
     }
@@ -773,11 +797,15 @@ class KeepAliveWsService : Service() {
         synchronized(lock) {
             val ws = activeSocket ?: return false
             if (status != "connected") return false
-            return try {
+            val sent = try {
                 ws.send(data)
             } catch (_: Exception) {
                 false
             }
+            if (!sent) {
+                handleHeartbeatTimeoutLocked(ws)
+            }
+            return sent
         }
     }
 
@@ -806,7 +834,7 @@ class KeepAliveWsService : Service() {
             if (userInitiated) {
                 eventListener?.onClosed(CLOSE_USER_DISCONNECT, "user_disconnect", wasAuthed, true)
             }
-            emitStatusLocked()
+            emitStatusLocked(updateNotification = false)
         }
         cancelAllAlarms()
         releaseWifiLock()
@@ -842,6 +870,8 @@ class KeepAliveWsService : Service() {
         heartbeatTask = null
         pongTask?.cancel(false)
         pongTask = null
+        awaitingPongSinceElapsedMs = 0L
+        awaitingPongDeadlineElapsedMs = 0L
         cancelAllAlarms()
     }
 
@@ -855,6 +885,8 @@ class KeepAliveWsService : Service() {
         heartbeatTask = null
         pongTask?.cancel(false)
         pongTask = null
+        awaitingPongSinceElapsedMs = 0L
+        awaitingPongDeadlineElapsedMs = 0L
         cancelHeartbeatAlarm()
     }
 
@@ -988,6 +1020,8 @@ class KeepAliveWsService : Service() {
         synchronized(lock) {
             if (activeSocket !== webSocket) return
             lastActivityElapsedMs = SystemClock.elapsedRealtime()
+            awaitingPongSinceElapsedMs = 0L
+            awaitingPongDeadlineElapsedMs = 0L
             pongTask?.cancel(false)
             pongTask = null
 
@@ -1154,7 +1188,7 @@ class KeepAliveWsService : Service() {
 
             if (intentionalClose) {
                 status = "idle"
-                emitStatusLocked()
+                emitStatusLocked(updateNotification = false)
                 releaseWakeLock()
                 return
             }
@@ -1175,7 +1209,7 @@ class KeepAliveWsService : Service() {
                 error = "授权已失效或已被电脑端撤销，请重新配对。"
                 notice = ""
                 clearPersistedConfig(applicationContext)
-                emitStatusLocked()
+                emitStatusLocked(updateNotification = false)
                 shouldStopService = true
             } else if ((code == 4001 && currentPairKey.isNotEmpty()) || (currentToken.isEmpty() && currentPairKey.isEmpty())) {
                 currentToken = ""
@@ -1184,7 +1218,7 @@ class KeepAliveWsService : Service() {
                 status = "error"
                 error = "配对码无效或已过期，请在电脑端刷新后重试。"
                 notice = ""
-                emitStatusLocked()
+                emitStatusLocked(updateNotification = false)
                 shouldStopService = true
             } else {
                 scheduleRetryLocked(currentUrl)
@@ -1256,11 +1290,42 @@ class KeepAliveWsService : Service() {
         scheduleHeartbeatAlarm()
     }
 
+    private fun handleHeartbeatTimeoutLocked(ws: WebSocket) {
+        if (activeSocket !== ws) return
+        activeSocket = null
+        try {
+            ws.cancel()
+        } catch (_: Exception) {
+        }
+        clearHeartbeatLocked()
+        scheduleRetryLocked(currentUrl)
+    }
+
+    private fun schedulePongTimeoutLocked(ws: WebSocket, timeoutMs: Long) {
+        pongTask?.cancel(false)
+        pongTask = scheduler.schedule({
+            synchronized(lock) {
+                handleHeartbeatTimeoutLocked(ws)
+            }
+        }, timeoutMs, TimeUnit.MILLISECONDS)
+    }
+
     private fun sendPingLocked(timeoutMs: Long) {
         val ws = activeSocket ?: return
         if (status != "connected") return
-        pongTask?.cancel(false)
-        pongTask = null
+        val now = SystemClock.elapsedRealtime()
+        if (awaitingPongSinceElapsedMs > 0L) {
+            if (awaitingPongDeadlineElapsedMs in 1L..now) {
+                handleHeartbeatTimeoutLocked(ws)
+                return
+            }
+            val requestedDeadline = now + timeoutMs
+            if (requestedDeadline < awaitingPongDeadlineElapsedMs) {
+                awaitingPongDeadlineElapsedMs = requestedDeadline
+                schedulePongTimeoutLocked(ws, timeoutMs)
+            }
+            return
+        }
         acquireShortWakeLock(timeoutMs + 2000L)
         val sent = try {
             ws.send("{\"type\":\"ping\"}")
@@ -1268,32 +1333,23 @@ class KeepAliveWsService : Service() {
             false
         }
         if (!sent) {
-            try {
-                ws.cancel()
-            } catch (_: Exception) {
-            }
+            handleHeartbeatTimeoutLocked(ws)
             return
         }
-        pongTask = scheduler.schedule({
-            synchronized(lock) {
-                if (activeSocket !== ws) return@schedule
-                activeSocket = null
-                try {
-                    ws.cancel()
-                } catch (_: Exception) {
-                }
-                clearHeartbeatLocked()
-                scheduleRetryLocked(currentUrl)
-            }
-        }, timeoutMs, TimeUnit.MILLISECONDS)
+        awaitingPongSinceElapsedMs = now
+        awaitingPongDeadlineElapsedMs = now + timeoutMs
+        schedulePongTimeoutLocked(ws, timeoutMs)
     }
 
-    private fun emitStatusLocked() {
+    private fun emitStatusLocked(updateNotification: Boolean = true) {
         val s = status
         val u = currentUrl
         val h = currentHostName
         val n = notice
         val e = error
+        if (updateNotification) {
+            updateForegroundNotification()
+        }
         eventListener?.onStatusChanged(s, u, h, n, e)
     }
 
