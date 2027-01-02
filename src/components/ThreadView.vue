@@ -16,6 +16,48 @@ const progressPercent = computed(() =>
   totalSteps.value ? Math.round((completedSteps.value / totalSteps.value) * 100) : 0
 )
 
+interface ParsedBubble {
+  text: string
+  files: { name: string; meta: string; isImage: boolean }[]
+}
+
+function parseUserMessage(raw: string): ParsedBubble {
+  const marker = '\n\n[上传文件]\n'
+  const idx = raw.indexOf(marker)
+  if (idx === -1) {
+    if (raw.startsWith('[上传文件]\n')) {
+      return extractAttachmentLines('', raw.slice('[上传文件]\n'.length))
+    }
+    return { text: raw, files: [] }
+  }
+  const head = raw.slice(0, idx).trim()
+  const tail = raw.slice(idx + marker.length)
+  return extractAttachmentLines(head, tail)
+}
+
+function extractAttachmentLines(head: string, block: string): ParsedBubble {
+  const files: { name: string; meta: string; isImage: boolean }[] = []
+  for (const line of block.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('- ')) continue
+    const body = trimmed.slice(2)
+    const pathSplit = body.split('路径：')[0]?.trim() ?? body
+    const match = pathSplit.match(/^(.+?)（([^）]+)）$/)
+    if (match) {
+      const name = match[1].trim()
+      const rawMeta = match[2].trim()
+      const isImage = /image\//i.test(rawMeta) || /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(name)
+      const sizeOnly = rawMeta.split('，')[0]?.trim() || rawMeta
+      files.push({ name, meta: sizeOnly, isImage })
+    } else if (pathSplit) {
+      const isImage = /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(pathSplit)
+      files.push({ name: pathSplit, meta: '', isImage })
+    }
+  }
+  const cleanHead = head === '请查看上传的文件' && files.length ? '' : head
+  return { text: cleanHead, files }
+}
+
 function handleContentClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null
   const btn = target?.closest('.copy-code') as HTMLButtonElement | null
@@ -46,7 +88,20 @@ function handleContentClick(event: MouseEvent) {
     </div>
 
     <!-- Task goal bubble -->
-    <div v-if="detail.chatRole == null" class="bubble-me">{{ detail.goal }}</div>
+    <div v-if="detail.chatRole == null" class="bubble-me">
+      <div v-if="parseUserMessage(detail.goal).files.length" class="bubble-attachments">
+        <span
+          v-for="(f, fi) in parseUserMessage(detail.goal).files"
+          :key="fi"
+          class="bubble-attachment-pill"
+        >
+          <AppIcon :name="f.isImage ? 'image' : 'clipboard'" :size="13" />
+          <span class="bubble-attachment-name">{{ f.name }}</span>
+          <small v-if="f.meta">{{ f.meta }}</small>
+        </span>
+      </div>
+      <span v-if="parseUserMessage(detail.goal).text">{{ parseUserMessage(detail.goal).text }}</span>
+    </div>
 
     <!-- Plan card -->
     <details v-if="detail.plan" class="info-card" :open="detail.phase === 'approval'">
@@ -85,7 +140,20 @@ function handleContentClick(event: MouseEvent) {
 
     <!-- Turns -->
     <article v-for="(t, i) in detail.turns" :key="'t-' + i" class="turn">
-      <div v-if="t.question" class="bubble-me">{{ t.question }}</div>
+      <div v-if="t.question" class="bubble-me">
+        <div v-if="parseUserMessage(t.question).files.length" class="bubble-attachments">
+          <span
+            v-for="(f, fi) in parseUserMessage(t.question).files"
+            :key="fi"
+            class="bubble-attachment-pill"
+          >
+            <AppIcon :name="f.isImage ? 'image' : 'clipboard'" :size="13" />
+            <span class="bubble-attachment-name">{{ f.name }}</span>
+            <small v-if="f.meta">{{ f.meta }}</small>
+          </span>
+        </div>
+        <span v-if="parseUserMessage(t.question).text">{{ parseUserMessage(t.question).text }}</span>
+      </div>
       <div v-else-if="t.request" class="turn-req">{{ t.request }}</div>
 
       <div class="turn-meta">

@@ -341,31 +341,87 @@ function handleSendToWorkbench(content: string) {
   showToast('已填入 Agent 工作台草稿')
 }
 
-const images = ref<Record<string, { preview: string; file?: MobileAttachment }>>({})
+interface PendingImageAttachment {
+  preview: string
+  name: string
+  size: number
+  fileRef: File
+  status: 'uploading' | 'ready' | 'error'
+  error?: string
+  file?: MobileAttachment
+}
+
+const images = ref<Record<string, PendingImageAttachment>>({})
+const lightboxSrc = ref('')
 const imageKey = computed(() => wsClient.hostUrl + ':' + draftKey.value)
+const currentImage = computed(() => images.value[imageKey.value])
+
 function removeImage(key = imageKey.value) {
-  if (images.value[key]) URL.revokeObjectURL(images.value[key].preview)
+  if (images.value[key]) {
+    if (lightboxSrc.value === images.value[key].preview) lightboxSrc.value = ''
+    URL.revokeObjectURL(images.value[key].preview)
+  }
   delete images.value[key]
 }
+
+async function runImageUpload(key: string, preview: string, file: File) {
+  try {
+    const attachment = await uploadChatImage(file)
+    const entry = images.value[key]
+    if (entry?.preview === preview) {
+      entry.file = attachment
+      entry.status = 'ready'
+      entry.error = undefined
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : '图片上传失败'
+    const entry = images.value[key]
+    if (entry?.preview === preview) {
+      entry.file = undefined
+      entry.status = 'error'
+      entry.error = msg
+    }
+    showToast(msg)
+  }
+}
+
 async function pickImage(file: File) {
   const key = imageKey.value
   removeImage(key)
   const preview = URL.createObjectURL(file)
-  images.value[key] = { preview }
-  try {
-    const attachment = await uploadChatImage(file)
-    if (images.value[key]?.preview === preview) images.value[key].file = attachment
-  } catch (error) {
-    if (images.value[key]?.preview === preview) removeImage(key)
-    showToast(error instanceof Error ? error.message : '图片上传失败')
+  images.value[key] = {
+    preview,
+    name: file.name || '图片',
+    size: file.size,
+    fileRef: file,
+    status: 'uploading'
   }
+  await runImageUpload(key, preview, file)
 }
-onBeforeUnmount(() => Object.keys(images.value).forEach(key => removeImage(key)))
+
+async function retryImage(key = imageKey.value) {
+  const entry = images.value[key]
+  if (!entry || entry.status === 'uploading') return
+  entry.status = 'uploading'
+  entry.error = undefined
+  entry.file = undefined
+  await runImageUpload(key, entry.preview, entry.fileRef)
+}
+
+onBeforeUnmount(() => Object.keys(images.value).forEach((key) => removeImage(key)))
 
 function handleSubmit() {
   const text = messageText.value.trim()
   const image = images.value[imageKey.value]
-  if ((!text && !image?.file) || (image && !image.file) || !online.value || running.value) return
+  if (image && image.status === 'uploading') {
+    showToast('图片仍在上传中，请稍候…')
+    return
+  }
+  if (image && image.status === 'error') {
+    showToast(image.error || '图片上传失败，请重试或移除')
+    return
+  }
+  if ((!text && !image?.file) || !online.value || running.value) return
 
   if (detail.value && currentJob.value?.phase === 'question') {
     const ok = decideJob({
@@ -478,6 +534,11 @@ const offError = onWsEvent('error', (text) => {
 })
 
 function handleBackButton() {
+  if (lightboxSrc.value) {
+    lastBackAt = 0
+    lightboxSrc.value = ''
+    return
+  }
   if (changelogState.open) {
     lastBackAt = 0
     closeChangelog()
@@ -829,11 +890,12 @@ onBeforeUnmount(() => {
           :disabled="!online || !spaceId || (selectedId ? !detail : !currentRoles.length)"
           :sending="wsClient.sending"
           :running="running"
-          :preview="images[imageKey]?.preview"
-          :image-ready="!!images[imageKey]?.file"
+          :attachment="currentImage"
           :can-attach="currentJob?.phase !== 'question'"
           @image="pickImage"
+          @retry-image="retryImage()"
           @remove-image="removeImage()"
+          @preview-image="lightboxSrc = $event"
           @stop="handleDecide('pause')"
           :locked="locked"
           :locked-label="lockedLabel"
@@ -890,6 +952,15 @@ onBeforeUnmount(() => {
         >
           <AppIcon name="close" :size="15" />
         </button>
+      </div>
+    </Transition>
+
+    <Transition name="toast">
+      <div v-if="lightboxSrc" class="image-lightbox" role="dialog" aria-modal="true" @click="lightboxSrc = ''">
+        <button type="button" class="lightbox-close" aria-label="关闭预览" @click.stop="lightboxSrc = ''">
+          <AppIcon name="close" :size="20" />
+        </button>
+        <img :src="lightboxSrc" alt="图片预览" @click.stop />
       </div>
     </Transition>
 

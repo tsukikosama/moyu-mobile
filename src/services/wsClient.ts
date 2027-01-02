@@ -1063,23 +1063,121 @@ export function watchJob(id: string) {
   }
 }
 
+const IMAGE_EXT_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  avif: 'image/avif'
+}
+
+function inferImageMime(file: File): string {
+  const rawType = (file.type || '').trim().toLowerCase()
+  if (rawType.startsWith('image/')) return rawType
+  const ext = (file.name || '').split('.').pop()?.toLowerCase() ?? ''
+  return IMAGE_EXT_MIME[ext] || ''
+}
+
+function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
+  if (typeof file.arrayBuffer === 'function') {
+    return file.arrayBuffer().catch(() => readWithFileReader(file))
+  }
+  return readWithFileReader(file)
+}
+
+function readWithFileReader(file: File): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result)
+      } else {
+        reject(Error('读取图片内容失败，请重新选择'))
+      }
+    }
+    reader.onerror = () => reject(Error('读取图片内容失败，请检查相册权限'))
+    reader.readAsArrayBuffer(file)
+  })
+}
+
 export async function uploadChatImage(file: File): Promise<MobileAttachment> {
-  if (!file.type.startsWith('image/') || file.size > 20 * 1024 * 1024) {
+  if (!wsClient.hostUrl) {
+    throw Error('当前未连接电脑端，无法上传图片')
+  }
+  const token =
+    currentToken ||
+    hostStore.findMatchingHost(wsClient.hostUrl)?.token ||
+    hostStore.activeHost.value?.token ||
+    ''
+  if (!token) {
+    throw Error('设备授权信息缺失，请重新连接电脑端')
+  }
+  const mime = inferImageMime(file)
+  if (!mime) {
+    throw Error('仅支持常见图片格式（PNG / JPG / WebP / GIF / HEIC）')
+  }
+  if (file.size > 20 * 1024 * 1024) {
     throw Error('请选择 20 MB 以内的图片')
   }
-  const response = await fetch(new URL('/api/upload', wsClient.hostUrl), {
-    method: 'POST',
-    headers: {
-      Authorization: 'Bearer ' + currentToken,
-      'X-File-Name': encodeURIComponent(file.name),
-      'Content-Type': file.type,
-      'ngrok-skip-browser-warning': '1',
-      'X-Tunnel-Skip-AntiPhishing-Page': '1'
-    },
-    body: file
-  })
-  const result = await response.json()
-  if (!response.ok || !result.file?.id) throw Error(result.error || '图片上传失败')
+
+  const buffer = await readFileAsArrayBuffer(file)
+  if (!buffer.byteLength) {
+    throw Error('图片内容为空或无法读取，请重新选择')
+  }
+  if (buffer.byteLength > 20 * 1024 * 1024) {
+    throw Error('请选择 20 MB 以内的图片')
+  }
+
+  const fallbackExt = mime.split('/')[1]?.replace('jpeg', 'jpg') || 'png'
+  const fileName = (file.name || '').trim() || `image-${Date.now()}.${fallbackExt}`
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), 30000)
+
+  let response: Response
+  try {
+    response = await fetch(new URL('/api/upload', wsClient.hostUrl), {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + token,
+        'X-File-Name': encodeURIComponent(fileName),
+        'Content-Type': mime,
+        'ngrok-skip-browser-warning': '1',
+        'X-Tunnel-Skip-AntiPhishing-Page': '1'
+      },
+      body: buffer,
+      signal: controller.signal
+    })
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw Error('图片上传超时，请检查网络连接后重试')
+    }
+    throw Error('无法连接电脑端上传接口，请检查网络或重新连接')
+  } finally {
+    window.clearTimeout(timer)
+  }
+
+  const rawText = await response.text().catch(() => '')
+  let result: { ok?: boolean; file?: MobileAttachment; error?: string } | null = null
+  if (rawText) {
+    try {
+      result = JSON.parse(rawText)
+    } catch {
+      result = null
+    }
+  }
+
+  if (!response.ok || !result?.file?.id) {
+    if (result?.error) throw Error(result.error)
+    if (response.status === 401) throw Error('设备授权已失效，请重新配对电脑端')
+    if (response.status === 403) throw Error('上传请求被电脑端拒绝，请更新桌面端后重试')
+    if (response.status === 404) throw Error('电脑端暂不支持图片上传，请先更新桌面端')
+    if (response.status === 413) throw Error('图片体积超过 20 MB 限制')
+    throw Error(`图片上传失败（HTTP ${response.status}）`)
+  }
   return result.file
 }
 
