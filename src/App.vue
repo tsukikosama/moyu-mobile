@@ -755,9 +755,6 @@ onBeforeUnmount(() => {
             :role="roleIndex"
             :engine="engineId"
             :disabled="wsClient.sending"
-            :subscriptions="subscriptions"
-            :online="online"
-            :quota-refreshing="quotaRefreshing"
             @update:space-id="changeSpace"
             @update:project-index="updateProjectIndex"
             @update:task-mode="taskMode = $event"
@@ -766,8 +763,6 @@ onBeforeUnmount(() => {
             @update:role="roleIndex = $event"
             @update:engine="engineId = $event"
             @prefill="handlePrefill"
-            @refresh-quota="handleRefreshQuota"
-            @open-quota="quotaSheetOpen = true"
           />
 
           <ThreadView v-else-if="detail" :detail="detail" @toast="showToast" />

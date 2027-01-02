@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { MobileEngine, MobileSpace, MobileSubscriptionQuota, MobileTeam } from '@/types/protocol'
+import type { MobileEngine, MobileSpace, MobileTeam } from '@/types/protocol'
 import { tipsStore } from '@/services/tipsStore'
 import AppIcon from './AppIcon.vue'
 
@@ -19,9 +19,6 @@ const props = defineProps<{
   role: number
   engine: string
   disabled: boolean
-  subscriptions?: MobileSubscriptionQuota[]
-  online?: boolean
-  quotaRefreshing?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -33,16 +30,7 @@ const emit = defineEmits<{
   'update:role': [val: number]
   'update:engine': [val: string]
   prefill: [text: string]
-  'refresh-quota': []
-  'open-quota': []
 }>()
-
-const percentFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 })
-const subscriptionList = computed(() => props.subscriptions ?? [])
-const activeQuotaItems = computed(() => subscriptionList.value.filter((s) => s.windows.length > 0))
-function formatPercent(value: number) {
-  return percentFmt.format(value)
-}
 
 const activeProject = computed(() =>
   props.supportsDirect && props.projectIndex >= 0 ? props.projects[props.projectIndex] ?? '' : ''
@@ -280,53 +268,6 @@ const taskStarters = computed(() =>
         </div>
       </template>
     </div>
-
-    <section v-if="subscriptionList.length" class="card quota-summary-card">
-      <div class="quota-summary-head">
-        <strong>订阅剩余额度</strong>
-        <div class="quota-summary-actions">
-          <button
-            type="button"
-            class="quota-mini-btn"
-            :disabled="!online || quotaRefreshing"
-            @click="emit('refresh-quota')"
-          >
-            {{ quotaRefreshing ? '刷新中…' : '刷新' }}
-          </button>
-          <button type="button" class="quota-mini-btn" @click="emit('open-quota')">详情</button>
-        </div>
-      </div>
-
-      <small v-if="quotaRefreshing && !activeQuotaItems.length" class="quota-summary-tip">
-        正在同步电脑端剩余额度…
-      </small>
-      <div v-else-if="activeQuotaItems.length" class="quota-summary-list">
-        <div v-for="item in activeQuotaItems" :key="item.id" class="quota-summary-group">
-          <div class="quota-summary-name">
-            <span>{{ item.name }}</span>
-            <span v-if="item.plan" class="quota-plan-badge">{{ item.plan }}</span>
-          </div>
-          <div v-for="(quota, i) in item.windows" :key="i" class="quota-item compact">
-            <div class="quota-row">
-              <span>{{ quota.label }}</span>
-              <strong :class="{ 'is-low': quota.remaining < 20 }">
-                {{ formatPercent(quota.remaining) }}%
-              </strong>
-            </div>
-            <div class="quota-bar">
-              <span
-                class="quota-bar-fill"
-                :class="{ 'is-low': quota.remaining < 20 }"
-                :style="{ width: `${Math.max(0, Math.min(100, quota.remaining))}%` }"
-              ></span>
-            </div>
-          </div>
-        </div>
-      </div>
-      <small v-else class="quota-summary-tip">
-        暂未获取到可用订阅额度，点击「详情」查看原因或刷新。
-      </small>
-    </section>
 
     <div class="starter-section">
       <span class="starter-label">快速开始</span>

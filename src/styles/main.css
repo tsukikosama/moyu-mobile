@@ -5021,77 +5021,6 @@ select {
   font-weight: 600;
 }
 
-.quota-summary-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-  padding: 0.9rem 1rem;
-}
-
-.quota-summary-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.quota-summary-head strong {
-  font-size: 0.92rem;
-}
-
-.quota-summary-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.quota-mini-btn {
-  height: 28px;
-  padding: 0 0.65rem;
-  border-radius: 999px;
-  background: var(--surface-soft);
-  color: var(--ink-secondary);
-  font-size: 0.78rem;
-  font-weight: 600;
-}
-
-.quota-mini-btn:active:not(:disabled) {
-  background: var(--surface-hover);
-}
-
-.quota-summary-tip {
-  font-size: 0.8rem;
-  color: var(--muted);
-}
-
-.quota-summary-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.quota-summary-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.42rem;
-  padding-top: 0.55rem;
-  border-top: 1px solid var(--line-subtle);
-}
-
-.quota-summary-group:first-child {
-  padding-top: 0;
-  border-top: none;
-}
-
-.quota-summary-name {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.84rem;
-  font-weight: 600;
-  color: var(--ink);
-}
-
 .quota-plan-badge {
   font-size: 0.7rem;
   font-weight: 600;
@@ -5167,10 +5096,6 @@ select {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
-}
-
-.quota-item.compact {
-  gap: 0.24rem;
 }
 
 .quota-row {
