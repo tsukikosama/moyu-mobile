@@ -1,22 +1,27 @@
 package com.moyu.agent
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -78,6 +83,10 @@ class KeepAliveWsService : Service() {
 
         private const val ACTION_START = "com.moyu.agent.action.KEEPALIVE_START"
         private const val ACTION_USER_DISCONNECT = "com.moyu.agent.action.KEEPALIVE_DISCONNECT"
+        private const val ACTION_HEARTBEAT_ALARM = "com.moyu.agent.action.KEEPALIVE_HEARTBEAT_ALARM"
+        private const val ACTION_RETRY_ALARM = "com.moyu.agent.action.KEEPALIVE_RETRY_ALARM"
+        private const val REQ_HEARTBEAT_ALARM = 91001
+        private const val REQ_RETRY_ALARM = 91002
 
         private const val PREFS_NAME = "moyu_keepalive_ws_prefs"
         private const val KEY_URLS = "urls"
@@ -91,6 +100,8 @@ class KeepAliveWsService : Service() {
         private const val CONNECT_TIMEOUT_MS = 8000L
         private const val FAST_CONNECT_TIMEOUT_MS = 4000L
         private const val HEARTBEAT_INTERVAL_MS = 25000L
+        private const val ALARM_HEARTBEAT_INTERVAL_MS = 45000L
+        private const val STALE_ACTIVITY_THRESHOLD_MS = 90000L
         private const val PONG_TIMEOUT_MS = 8000L
         private const val QUICK_PING_TIMEOUT_MS = 3500L
         private const val CLOSE_USER_DISCONNECT = 4999
@@ -253,11 +264,22 @@ class KeepAliveWsService : Service() {
     private var intentionalClose: Boolean = false
     private var authedOnCurrentSocket: Boolean = false
     private var lastStateMessage: String? = null
+    private var lastActivityElapsedMs: Long = 0L
     private val seenNotifyIds: LinkedHashSet<String> = LinkedHashSet()
 
     private var networkCallbackRegistered = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var alarmReceiverRegistered = false
+    private val alarmReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_HEARTBEAT_ALARM -> handleHeartbeatAlarm()
+                ACTION_RETRY_ALARM -> handleRetryAlarm()
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -267,6 +289,21 @@ class KeepAliveWsService : Service() {
         wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MoyuAgent::KeepAliveWsLock")?.apply {
             setReferenceCounted(false)
         }
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm?.createWifiLock(wifiMode, "MoyuAgent::KeepAliveWifiLock")?.apply {
+                setReferenceCounted(false)
+            }
+        } catch (_: Exception) {
+            wifiLock = null
+        }
+        registerAlarmReceiver()
         registerNetworkCallback()
     }
 
@@ -332,6 +369,8 @@ class KeepAliveWsService : Service() {
 
     override fun onDestroy() {
         unregisterNetworkCallback()
+        cancelAllAlarms()
+        unregisterAlarmReceiver()
         synchronized(lock) {
             intentionalClose = true
             clearAllTimersLocked()
@@ -342,6 +381,7 @@ class KeepAliveWsService : Service() {
             } catch (_: Exception) {
             }
         }
+        releaseWifiLock()
         releaseWakeLock()
         try {
             scheduler.shutdownNow()
@@ -475,6 +515,161 @@ class KeepAliveWsService : Service() {
                 wakeLock?.release()
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun acquireWifiLock() {
+        try {
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun registerAlarmReceiver() {
+        if (alarmReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(ACTION_HEARTBEAT_ALARM)
+            addAction(ACTION_RETRY_ALARM)
+        }
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                alarmReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            alarmReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterAlarmReceiver() {
+        if (!alarmReceiverRegistered) return
+        try {
+            unregisterReceiver(alarmReceiver)
+        } catch (_: Exception) {
+        }
+        alarmReceiverRegistered = false
+    }
+
+    private fun buildAlarmPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(action).setPackage(packageName)
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getBroadcast(this, requestCode, intent, flags)
+    }
+
+    private fun scheduleWakeAlarm(action: String, requestCode: Int, delayMs: Long) {
+        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val triggerAt = SystemClock.elapsedRealtime() + delayMs.coerceAtLeast(1000L)
+        val pi = buildAlarmPendingIntent(action, requestCode)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            } else {
+                am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun cancelWakeAlarm(action: String, requestCode: Int) {
+        val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        try {
+            am.cancel(buildAlarmPendingIntent(action, requestCode))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun scheduleHeartbeatAlarm() {
+        scheduleWakeAlarm(ACTION_HEARTBEAT_ALARM, REQ_HEARTBEAT_ALARM, ALARM_HEARTBEAT_INTERVAL_MS)
+    }
+
+    private fun cancelHeartbeatAlarm() {
+        cancelWakeAlarm(ACTION_HEARTBEAT_ALARM, REQ_HEARTBEAT_ALARM)
+    }
+
+    private fun scheduleRetryAlarm(delayMs: Long) {
+        scheduleWakeAlarm(ACTION_RETRY_ALARM, REQ_RETRY_ALARM, delayMs)
+    }
+
+    private fun cancelRetryAlarm() {
+        cancelWakeAlarm(ACTION_RETRY_ALARM, REQ_RETRY_ALARM)
+    }
+
+    private fun cancelAllAlarms() {
+        cancelHeartbeatAlarm()
+        cancelRetryAlarm()
+    }
+
+    private fun handleHeartbeatAlarm() {
+        acquireShortWakeLock(12_000L)
+        synchronized(lock) {
+            if (intentionalClose || currentToken.isEmpty() || candidateUrls.isEmpty()) {
+                cancelAllAlarms()
+                releaseWakeLock()
+                return
+            }
+            if (status == "connected" && activeSocket != null) {
+                val now = SystemClock.elapsedRealtime()
+                if (lastActivityElapsedMs > 0L && now - lastActivityElapsedMs > STALE_ACTIVITY_THRESHOLD_MS) {
+                    val staleWs = activeSocket
+                    activeSocket = null
+                    try {
+                        staleWs?.cancel()
+                    } catch (_: Exception) {
+                    }
+                    clearHeartbeatLocked()
+                    retryAttempt = 0
+                    val target = currentUrl.ifEmpty { candidateUrls.first() }
+                    openSocketLocked(target)
+                    return
+                }
+                scheduleHeartbeatAlarm()
+                sendPingLocked(PONG_TIMEOUT_MS)
+            } else if (status == "reconnecting" || status == "error" || status == "idle") {
+                val target = currentUrl.ifEmpty { candidateUrls.first() }
+                openSocketLocked(target)
+            } else {
+                scheduleHeartbeatAlarm()
+                releaseWakeLock()
+            }
+        }
+    }
+
+    private fun handleRetryAlarm() {
+        acquireShortWakeLock(12_000L)
+        synchronized(lock) {
+            if (intentionalClose || currentToken.isEmpty() || candidateUrls.isEmpty()) {
+                cancelAllAlarms()
+                releaseWakeLock()
+                return
+            }
+            if (status == "connected" && activeSocket != null) {
+                scheduleHeartbeatAlarm()
+                releaseWakeLock()
+                return
+            }
+            if (status == "connecting") {
+                releaseWakeLock()
+                return
+            }
+            val target = currentUrl.ifEmpty { candidateUrls.first() }
+            openSocketLocked(target)
         }
     }
 
@@ -613,6 +808,8 @@ class KeepAliveWsService : Service() {
             }
             emitStatusLocked()
         }
+        cancelAllAlarms()
+        releaseWifiLock()
         releaseWakeLock()
         try {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -645,6 +842,7 @@ class KeepAliveWsService : Service() {
         heartbeatTask = null
         pongTask?.cancel(false)
         pongTask = null
+        cancelAllAlarms()
     }
 
     private fun clearConnectTimerLocked() {
@@ -657,6 +855,7 @@ class KeepAliveWsService : Service() {
         heartbeatTask = null
         pongTask?.cancel(false)
         pongTask = null
+        cancelHeartbeatAlarm()
     }
 
     private fun wsUrlFromHttp(httpUrl: String): String {
@@ -689,6 +888,7 @@ class KeepAliveWsService : Service() {
         notice = if (retryAttempt > 0) "连接中断，正在重连…" else "正在连接电脑…"
         emitStatusLocked()
         updateForegroundNotification()
+        acquireWifiLock()
         acquireShortWakeLock(10_000L)
 
         val wsUrl = wsUrlFromHttp(url)
@@ -779,6 +979,7 @@ class KeepAliveWsService : Service() {
 
     private fun handleIncomingMessage(webSocket: WebSocket, text: String) {
         var shouldShowBgNotify = false
+        var notifyIdForAck = ""
         var notifyTitle = "Moyu Agent"
         var notifyBody = ""
         var notifyTaskId = ""
@@ -786,6 +987,7 @@ class KeepAliveWsService : Service() {
 
         synchronized(lock) {
             if (activeSocket !== webSocket) return
+            lastActivityElapsedMs = SystemClock.elapsedRealtime()
             pongTask?.cancel(false)
             pongTask = null
 
@@ -798,6 +1000,7 @@ class KeepAliveWsService : Service() {
 
             when (msgType) {
                 "pong" -> {
+                    scheduleHeartbeatAlarm()
                     releaseWakeLock()
                     return
                 }
@@ -874,45 +1077,69 @@ class KeepAliveWsService : Service() {
                 }
                 "notify" -> {
                     val notifyId = parsed?.optString("id", "") ?: ""
-                    if (notifyId.isNotEmpty()) {
-                        try {
-                            val ackObj = JSONObject().apply {
-                                put("type", "notify:ack")
-                                put("ids", JSONArray().put(notifyId))
+                    if (notifyId.isNotEmpty() && seenNotifyIds.contains(notifyId)) {
+                        sendNotifyAckLocked(webSocket, notifyId)
+                        return
+                    }
+                    if (!isAppActuallyInForeground()) {
+                        if (notifyEnabledFlag && parsed != null) {
+                            shouldShowBgNotify = true
+                            notifyIdForAck = notifyId
+                            notifyTitle = parsed.optString("title", "Moyu Agent").ifBlank { "Moyu Agent" }
+                            notifyBody = parsed.optString("body", "")
+                            notifyTaskId = parsed.optString("taskId", "")
+                            notifySpaceId = parsed.optString("spaceId", "")
+                        } else {
+                            if (notifyId.isNotEmpty()) {
+                                markNotifySeenLocked(notifyId)
+                                sendNotifyAckLocked(webSocket, notifyId)
                             }
-                            webSocket.send(ackObj.toString())
-                        } catch (_: Exception) {
-                        }
-                        if (seenNotifyIds.contains(notifyId)) {
                             return
                         }
-                        seenNotifyIds.add(notifyId)
-                        if (seenNotifyIds.size > 200) {
-                            val iter = seenNotifyIds.iterator()
-                            if (iter.hasNext()) {
-                                iter.next()
-                                iter.remove()
-                            }
-                        }
-                    }
-                    if (!isAppActuallyInForeground() && notifyEnabledFlag && parsed != null) {
-                        shouldShowBgNotify = true
-                        notifyTitle = parsed.optString("title", "Moyu Agent").ifBlank { "Moyu Agent" }
-                        notifyBody = parsed.optString("body", "")
-                        notifyTaskId = parsed.optString("taskId", "")
-                        notifySpaceId = parsed.optString("spaceId", "")
                     }
                 }
             }
         }
 
         if (shouldShowBgNotify) {
-            acquireShortWakeLock(5_000L)
-            showBackgroundNotification(notifyTitle, notifyBody, notifyTaskId, notifySpaceId)
+            acquireShortWakeLock(6_000L)
+            val delivered = showBackgroundNotification(notifyTitle, notifyBody, notifyTaskId, notifySpaceId)
+            if (delivered && notifyIdForAck.isNotEmpty()) {
+                synchronized(lock) {
+                    markNotifySeenLocked(notifyIdForAck)
+                    if (activeSocket === webSocket) {
+                        sendNotifyAckLocked(webSocket, notifyIdForAck)
+                    }
+                }
+            }
             return
         }
 
         eventListener?.onMessage(text)
+    }
+
+    private fun markNotifySeenLocked(notifyId: String) {
+        if (notifyId.isEmpty()) return
+        seenNotifyIds.add(notifyId)
+        if (seenNotifyIds.size > 200) {
+            val iter = seenNotifyIds.iterator()
+            if (iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            }
+        }
+    }
+
+    private fun sendNotifyAckLocked(webSocket: WebSocket, notifyId: String) {
+        if (notifyId.isEmpty()) return
+        try {
+            val ackObj = JSONObject().apply {
+                put("type", "notify:ack")
+                put("ids", JSONArray().put(notifyId))
+            }
+            webSocket.send(ackObj.toString())
+        } catch (_: Exception) {
+        }
     }
 
     private fun handleSocketClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -968,6 +1195,8 @@ class KeepAliveWsService : Service() {
         eventListener?.onClosed(code, reason, wasAuthedSnapshot, false)
         releaseWakeLock()
         if (shouldStopService) {
+            cancelAllAlarms()
+            releaseWifiLock()
             try {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             } catch (_: Exception) {
@@ -1005,12 +1234,15 @@ class KeepAliveWsService : Service() {
         releaseWakeLock()
 
         val nextUrl = targetUrl
+        currentUrl = nextUrl
         retryTask = scheduler.schedule({
             synchronized(lock) {
                 if (intentionalClose || currentToken.isEmpty()) return@schedule
                 openSocketLocked(nextUrl)
             }
         }, delayMs, TimeUnit.MILLISECONDS)
+        // Backup wakeup alarm so reconnect still fires if CPU enters Doze/sleep
+        scheduleRetryAlarm(delayMs + 1500L)
     }
 
     private fun startHeartbeatLocked() {
@@ -1021,6 +1253,7 @@ class KeepAliveWsService : Service() {
                 sendPingLocked(PONG_TIMEOUT_MS)
             }
         }, HEARTBEAT_INTERVAL_MS, HEARTBEAT_INTERVAL_MS, TimeUnit.MILLISECONDS)
+        scheduleHeartbeatAlarm()
     }
 
     private fun sendPingLocked(timeoutMs: Long) {
@@ -1064,16 +1297,16 @@ class KeepAliveWsService : Service() {
         eventListener?.onStatusChanged(s, u, h, n, e)
     }
 
-    private fun showBackgroundNotification(title: String, body: String, taskId: String, spaceId: String) {
+    private fun showBackgroundNotification(title: String, body: String, taskId: String, spaceId: String): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
-                return
+                return false
             }
         }
         if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
-            return
+            return false
         }
         ensureChannels()
 
@@ -1096,6 +1329,8 @@ class KeepAliveWsService : Service() {
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -1104,9 +1339,11 @@ class KeepAliveWsService : Service() {
             .setContentIntent(pendingIntent)
             .build()
 
-        try {
+        return try {
             NotificationManagerCompat.from(this).notify(notifyId, notification)
+            true
         } catch (_: SecurityException) {
+            false
         }
     }
 
