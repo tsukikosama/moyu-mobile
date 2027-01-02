@@ -109,7 +109,10 @@ class KeepAliveWsService : Service() {
         private var pendingConfig: ConnectConfig? = null
 
         @Volatile
-        private var appInForeground: Boolean = true
+        private var nativeActivityResumed: Boolean = false
+
+        @Volatile
+        private var appInForeground: Boolean = false
 
         @Volatile
         private var notifyEnabledFlag: Boolean = true
@@ -121,9 +124,22 @@ class KeepAliveWsService : Service() {
             eventListener = listener
         }
 
+        @JvmStatic
+        fun setNativeActivityForeground(resumed: Boolean) {
+            nativeActivityResumed = resumed
+            appInForeground = resumed
+            if (resumed) {
+                instance?.onAppReturnedToForeground()
+            }
+        }
+
         fun setAppForeground(foreground: Boolean) {
-            appInForeground = foreground
-            if (foreground) {
+            if (!foreground) {
+                appInForeground = false
+                return
+            }
+            if (nativeActivityResumed) {
+                appInForeground = true
                 instance?.onAppReturnedToForeground()
             }
         }
@@ -258,7 +274,13 @@ class KeepAliveWsService : Service() {
         ensureChannels()
         try {
             startAsForeground(buildForegroundNotification())
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            synchronized(lock) {
+                status = "error"
+                error = "后台保活服务启动失败：${e.message ?: "系统限制"}"
+                notice = ""
+                emitStatusLocked()
+            }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -297,6 +319,13 @@ class KeepAliveWsService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Defensive handler for Android 15+ FGS timeout policy
         performDisconnect(userInitiated = false)
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // User swiped the app away from Recents: mark as background and keep the service alive
+        nativeActivityResumed = false
+        appInForeground = false
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -414,11 +443,23 @@ class KeepAliveWsService : Service() {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = MSG_CHANNEL_DESC
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 enableVibration(true)
                 enableLights(true)
             }
             manager.createNotificationChannel(msgChannel)
         }
+    }
+
+    private fun isAppActuallyInForeground(): Boolean {
+        if (!nativeActivityResumed || !appInForeground || eventListener == null) {
+            return false
+        }
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm != null && !pm.isInteractive) {
+            return false
+        }
+        return true
     }
 
     private fun acquireShortWakeLock(durationMs: Long = 10_000L) {
@@ -854,7 +895,7 @@ class KeepAliveWsService : Service() {
                             }
                         }
                     }
-                    if (!appInForeground && notifyEnabledFlag && parsed != null) {
+                    if (!isAppActuallyInForeground() && notifyEnabledFlag && parsed != null) {
                         shouldShowBgNotify = true
                         notifyTitle = parsed.optString("title", "Moyu Agent").ifBlank { "Moyu Agent" }
                         notifyBody = parsed.optString("body", "")
@@ -866,6 +907,7 @@ class KeepAliveWsService : Service() {
         }
 
         if (shouldShowBgNotify) {
+            acquireShortWakeLock(5_000L)
             showBackgroundNotification(notifyTitle, notifyBody, notifyTaskId, notifySpaceId)
             return
         }
@@ -1056,6 +1098,7 @@ class KeepAliveWsService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
