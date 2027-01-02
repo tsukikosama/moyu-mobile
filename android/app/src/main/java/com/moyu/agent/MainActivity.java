@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AppUpdaterPlugin.class);
         registerPlugin(MeetingAsrPlugin.class);
         registerPlugin(LocalNotifyPlugin.class);
+        registerPlugin(KeepAliveWsPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

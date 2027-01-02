@@ -11,6 +11,14 @@ import type {
   SavedHost
 } from '@/types/protocol'
 import { hostStore, normalizeServerUrl } from './hostStore'
+import {
+  isNativeKeepAliveActive,
+  KeepAliveWs,
+  keepAliveState,
+  refreshBatteryOptimizationStatus,
+  setKeepAliveEnabledPreference
+} from './keepAliveService'
+import { notifyState } from './notificationService'
 
 export type ConnectionStatus =
   | 'idle'
@@ -96,6 +104,7 @@ export async function pingServer(rawUrl: string): Promise<PingResult> {
 
 export const wsClient = reactive({
   status: 'idle' as ConnectionStatus,
+  reconnectingGrace: false,
   hostId: '',
   hostUrl: '',
   hostName: '',
@@ -126,12 +135,23 @@ export function onRawMessage(type: string, handler: RawMessageHandler): () => vo
   }
 }
 
-export function sendRaw(type: string, payload: Record<string, unknown> = {}): boolean {
-  if (!socket || socket.readyState !== WebSocket.OPEN || wsClient.status !== 'connected') {
+function sendFrame(payload: string): boolean {
+  if (wsClient.status !== 'connected') {
     return false
   }
-  socket.send(JSON.stringify({ ...payload, type }))
+  if (usingNativeTransport) {
+    void KeepAliveWs.send({ data: payload }).catch(() => {})
+    return true
+  }
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    return false
+  }
+  socket.send(payload)
   return true
+}
+
+export function sendRaw(type: string, payload: Record<string, unknown> = {}): boolean {
+  return sendFrame(JSON.stringify({ ...payload, type }))
 }
 
 type EventListenerMap = {
@@ -162,12 +182,16 @@ const CONNECT_TIMEOUT_MS = 8000
 const HEARTBEAT_INTERVAL_MS = 15000
 const PONG_TIMEOUT_MS = 4000
 const RESUME_PING_TIMEOUT_MS = 2500
+const RECONNECT_GRACE_MS = 2800
 
 let socket: WebSocket | undefined
+let usingNativeTransport = false
+let nativeListenersBound = false
 let retryTimer: number | undefined
 let connectTimer: number | undefined
 let heartbeatTimer: number | undefined
 let pongTimer: number | undefined
+let graceTimer: number | undefined
 let retryAttempt = 0
 let intentionalClose = false
 let currentPairKey = ''
@@ -179,6 +203,25 @@ let watchedJobId = ''
 let lifecycleBound = false
 let appActive = typeof document === 'undefined' ? true : !document.hidden
 let lastResumeAt = 0
+
+function startGracePeriod() {
+  if (graceTimer !== undefined) {
+    window.clearTimeout(graceTimer)
+  }
+  wsClient.reconnectingGrace = true
+  graceTimer = window.setTimeout(() => {
+    graceTimer = undefined
+    wsClient.reconnectingGrace = false
+  }, RECONNECT_GRACE_MS)
+}
+
+function clearGracePeriod() {
+  if (graceTimer !== undefined) {
+    window.clearTimeout(graceTimer)
+    graceTimer = undefined
+  }
+  wsClient.reconnectingGrace = false
+}
 
 function clearRetry() {
   if (retryTimer !== undefined) {
@@ -219,6 +262,339 @@ function detachAndClose(ws: WebSocket | undefined) {
   ws.onclose = null
   if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
     ws.close()
+  }
+}
+
+function handleIncomingPayload(
+  rawData: string,
+  url: string,
+  onAuthed?: () => void
+) {
+  let msg: Record<string, any>
+  try {
+    msg = JSON.parse(rawData)
+  } catch {
+    return
+  }
+  if (pongTimer !== undefined) {
+    window.clearTimeout(pongTimer)
+    pongTimer = undefined
+  }
+  if (msg.type === 'pong') {
+    return
+  }
+  if (msg.type === 'pending') {
+    clearConnectTimer()
+    clearGracePeriod()
+    currentPairKey = ''
+    currentToken = ''
+    wsClient.pendingDeviceId = String(msg.id ?? '')
+    if (typeof msg.hostName === 'string' && msg.hostName) wsClient.hostName = msg.hostName
+    wsClient.status = 'pending'
+    wsClient.notice = `请在电脑上核对设备码 ${wsClient.pendingDeviceId} 并允许访问`
+    return
+  }
+  if (msg.type === 'state') {
+    clearConnectTimer()
+    clearGracePeriod()
+    onAuthed?.()
+    const wasOffline = wsClient.status !== 'connected'
+    retryAttempt = 0
+    currentPairKey = ''
+    wsClient.status = 'connected'
+    wsClient.pendingDeviceId = ''
+    wsClient.notice = ''
+    wsClient.error = ''
+    if (typeof msg.hostId === 'string' && msg.hostId) {
+      currentHostId = msg.hostId
+      wsClient.hostId = msg.hostId
+    }
+    if (typeof msg.hostName === 'string' && msg.hostName) {
+      wsClient.hostName = msg.hostName
+    }
+    if (Array.isArray(msg.capabilities)) {
+      wsClient.capabilities = msg.capabilities.filter((c): c is string => typeof c === 'string')
+    }
+    const msgUrls = Array.isArray(msg.urls)
+      ? msg.urls.filter((u: unknown): u is string => typeof u === 'string' && Boolean(u))
+      : undefined
+    const effectiveUrl = url || wsClient.hostUrl
+    const tokenToSave = typeof msg.token === 'string' && msg.token ? msg.token : currentToken
+    if (tokenToSave && effectiveUrl) {
+      currentToken = tokenToSave
+      const saved = hostStore.upsertHost({
+        url: effectiveUrl,
+        token: tokenToSave,
+        name: wsClient.hostName || undefined,
+        hostId: wsClient.hostId || undefined,
+        urls: msgUrls,
+        deviceId: typeof msg.deviceId === 'string' && msg.deviceId ? msg.deviceId : undefined
+      })
+      wsClient.connectingHostId = saved.id
+      wsClient.connectingHostName = saved.name
+      candidateUrls = saved.urls?.length ? [...saved.urls] : [effectiveUrl]
+      candidateIdx = Math.max(0, candidateUrls.indexOf(effectiveUrl))
+    }
+    wsClient.appState = msg.state as MobileState
+    wsClient.detail =
+      msg.detail && msg.detail.id === watchedJobId ? (msg.detail as MobileDetail) : undefined
+    if (wasOffline && watchedJobId) {
+      sendFrame(JSON.stringify({ type: 'watch', job: watchedJobId }))
+    }
+    if (!usingNativeTransport) {
+      startHeartbeat()
+    }
+    listeners.state.forEach((fn) => fn(msg.state, wsClient.detail))
+    return
+  }
+  if (msg.type === 'output' && wsClient.detail && wsClient.detail.id === msg.id) {
+    wsClient.detail.output = String(msg.output ?? '')
+    return
+  }
+  if (msg.type === 'sent') {
+    wsClient.sending = false
+    listeners.sent.forEach((fn) => fn(String(msg.id ?? '')))
+    return
+  }
+  if (msg.type === 'decided') {
+    wsClient.deciding = false
+    listeners.decided.forEach((fn) => fn(String(msg.id ?? ''), String(msg.action ?? '')))
+    return
+  }
+  if (msg.type === 'notify') {
+    const payload: MobileNotifyPayload = {
+      taskId: String(msg.taskId ?? ''),
+      spaceId: typeof msg.spaceId === 'string' && msg.spaceId ? msg.spaceId : undefined,
+      status: (typeof msg.status === 'string' ? msg.status : 'chat') as MobileNotifyStatus,
+      isChat: Boolean(msg.isChat),
+      title: String(msg.title ?? 'Moyu Agent'),
+      body: String(msg.body ?? ''),
+      at: typeof msg.at === 'number' ? msg.at : Date.now()
+    }
+    listeners.notify.forEach((fn) => fn(payload))
+    return
+  }
+  if (msg.type === 'error') {
+    wsClient.sending = false
+    wsClient.deciding = false
+    const text = String(msg.text ?? '操作失败')
+    wsClient.error = text
+    listeners.error.forEach((fn) => fn(text))
+    return
+  }
+  if (typeof msg.type === 'string') {
+    rawListeners.get(msg.type)?.forEach((fn) => fn(msg))
+  }
+}
+
+function handleTerminalAuthFailure(message: string, invalidate: boolean) {
+  clearGracePeriod()
+  if (invalidate && wsClient.hostUrl) {
+    hostStore.invalidateToken(wsClient.hostUrl, currentHostId || undefined)
+  }
+  currentToken = ''
+  currentPairKey = ''
+  currentHostId = ''
+  candidateUrls = []
+  candidateIdx = 0
+  wsClient.connectingHostId = ''
+  wsClient.connectingHostName = ''
+  wsClient.pendingDeviceId = ''
+  wsClient.appState = undefined
+  wsClient.detail = undefined
+  wsClient.status = 'error'
+  wsClient.error = wsClient.error || message
+  wsClient.notice = ''
+}
+
+function ensureNativeListeners() {
+  if (nativeListenersBound || !keepAliveState.supported) return
+  nativeListenersBound = true
+
+  void KeepAliveWs.addListener('wsStatus', (ev) => {
+    if (!usingNativeTransport) return
+    const nextStatus = ev.status as ConnectionStatus
+    keepAliveState.serviceRunning = nextStatus !== 'idle' && nextStatus !== 'error'
+    if (ev.hostUrl) wsClient.hostUrl = ev.hostUrl
+    if (ev.hostName) wsClient.hostName = ev.hostName
+
+    if (nextStatus === 'reconnecting' || nextStatus === 'connecting') {
+      if (nextStatus === 'reconnecting') {
+        const wasSending = wsClient.sending
+        wsClient.sending = false
+        wsClient.deciding = false
+        if (wasSending) {
+          wsClient.error = '连接中断，请检查会话记录后再决定是否重发。'
+        }
+      }
+      if (wsClient.status === 'connected' || wsClient.appState) {
+        startGracePeriod()
+      }
+      wsClient.status = nextStatus
+      wsClient.notice = ev.notice || ''
+      if (nextStatus === 'connecting') {
+        wsClient.error = ''
+      }
+      return
+    }
+    if (nextStatus === 'connected') {
+      clearGracePeriod()
+      wsClient.status = 'connected'
+      wsClient.notice = ''
+      wsClient.error = ''
+      return
+    }
+    if (nextStatus === 'pending') {
+      clearGracePeriod()
+      wsClient.status = 'pending'
+      wsClient.notice = ev.notice || ''
+      return
+    }
+    if (nextStatus === 'error') {
+      clearGracePeriod()
+      wsClient.sending = false
+      wsClient.deciding = false
+      wsClient.status = 'error'
+      wsClient.notice = ''
+      if (ev.error) wsClient.error = ev.error
+      return
+    }
+    if (nextStatus === 'idle') {
+      clearGracePeriod()
+      wsClient.sending = false
+      wsClient.deciding = false
+      wsClient.status = 'idle'
+      wsClient.notice = ''
+    }
+  })
+
+  void KeepAliveWs.addListener('wsMessage', (ev) => {
+    if (!usingNativeTransport || !ev?.data) return
+    handleIncomingPayload(ev.data, wsClient.hostUrl)
+  })
+
+  void KeepAliveWs.addListener('wsClose', (ev) => {
+    if (!usingNativeTransport) return
+    keepAliveState.serviceRunning = false
+    const wasSending = wsClient.sending
+    wsClient.sending = false
+    wsClient.deciding = false
+
+    if (ev.userInitiated || ev.code === 4999) {
+      // User clicked "断开连接" in the persistent notification bar
+      intentionalClose = true
+      usingNativeTransport = false
+      clearGracePeriod()
+      currentPairKey = ''
+      currentToken = ''
+      currentHostId = ''
+      candidateUrls = []
+      candidateIdx = 0
+      watchedJobId = ''
+      wsClient.status = 'idle'
+      wsClient.hostId = ''
+      wsClient.connectingHostId = ''
+      wsClient.connectingHostName = ''
+      wsClient.capabilities = []
+      wsClient.pendingDeviceId = ''
+      wsClient.notice = ''
+      wsClient.error = ''
+      wsClient.appState = undefined
+      wsClient.detail = undefined
+      return
+    }
+
+    if (wasSending) {
+      wsClient.error = '连接中断，请检查会话记录后再决定是否重发。'
+    }
+    if (ev.code === 4003 || (ev.code === 4001 && currentToken && !ev.wasAuthed)) {
+      usingNativeTransport = false
+      handleTerminalAuthFailure('授权已失效或已被电脑端撤销，请重新配对。', true)
+      return
+    }
+    if ((ev.code === 4001 && currentPairKey) || (!currentToken && !currentPairKey)) {
+      usingNativeTransport = false
+      handleTerminalAuthFailure('配对码无效或已过期，请在电脑端刷新后重试。', false)
+    }
+  })
+}
+
+async function syncNativeSnapshotOnResume() {
+  if (!usingNativeTransport || !keepAliveState.supported) return
+  try {
+    const snap = await KeepAliveWs.getSnapshot()
+    keepAliveState.serviceRunning = Boolean(snap.running)
+    if (!snap.running) {
+      if (!intentionalClose && currentToken && wsClient.hostUrl) {
+        openSocket(wsClient.hostUrl, '', currentToken)
+      }
+      return
+    }
+    if (snap.hostUrl) wsClient.hostUrl = snap.hostUrl
+    if (snap.hostName) wsClient.hostName = snap.hostName
+    if (snap.status === 'connected') {
+      clearGracePeriod()
+      wsClient.status = 'connected'
+      wsClient.notice = ''
+      wsClient.error = ''
+      if (snap.lastStateMessage) {
+        handleIncomingPayload(snap.lastStateMessage, snap.hostUrl || wsClient.hostUrl)
+      }
+    } else if (snap.status === 'reconnecting' || snap.status === 'connecting') {
+      startGracePeriod()
+      wsClient.status = snap.status as ConnectionStatus
+      wsClient.notice = snap.notice || ''
+    }
+  } catch {
+    // ignore snapshot failure
+  }
+}
+
+export async function restoreNativeConnectionIfActive(): Promise<boolean> {
+  if (!isNativeKeepAliveActive()) return false
+  bindLifecycle()
+  ensureNativeListeners()
+  void refreshBatteryOptimizationStatus()
+  try {
+    const snap = await KeepAliveWs.getSnapshot()
+    keepAliveState.serviceRunning = Boolean(snap.running)
+    if (!snap.running) return false
+    const activeStatuses = ['connected', 'connecting', 'reconnecting', 'pending']
+    if (!activeStatuses.includes(snap.status)) return false
+
+    usingNativeTransport = true
+    intentionalClose = false
+    void KeepAliveWs.setAppForeground({ foreground: appActive && !document.hidden }).catch(() => {})
+    if (snap.hostUrl) wsClient.hostUrl = snap.hostUrl
+    if (snap.hostName) wsClient.hostName = snap.hostName
+
+    const matched = hostStore.findMatchingHost(snap.hostUrl) ?? hostStore.activeHost.value
+    if (matched) {
+      currentToken = matched.token
+      currentHostId = matched.hostId ?? ''
+      candidateUrls = Array.from(
+        new Set([snap.hostUrl, matched.url, ...(matched.urls ?? [])].map(normalizeServerUrl).filter(Boolean))
+      )
+      candidateIdx = Math.max(0, candidateUrls.indexOf(normalizeServerUrl(snap.hostUrl)))
+      wsClient.hostId = matched.hostId ?? ''
+      wsClient.connectingHostId = matched.id
+      wsClient.connectingHostName = matched.name
+    }
+
+    if (snap.status === 'connected' && snap.lastStateMessage) {
+      handleIncomingPayload(snap.lastStateMessage, snap.hostUrl)
+      return true
+    }
+
+    wsClient.status = snap.status as ConnectionStatus
+    wsClient.notice = snap.notice || ''
+    wsClient.error = snap.error || ''
+    if (snap.status === 'connecting' || snap.status === 'reconnecting') {
+      startGracePeriod()
+    }
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -275,8 +651,16 @@ function startHeartbeat() {
 
 export function reconnectNow() {
   if (intentionalClose || !wsClient.hostUrl || !currentToken) return
+  if (usingNativeTransport) {
+    startGracePeriod()
+    void KeepAliveWs.reconnectNow().catch(() => {
+      openSocket(wsClient.hostUrl, '', currentToken)
+    })
+    return
+  }
   clearAllTimers()
   retryAttempt = 0
+  startGracePeriod()
   openSocket(wsClient.hostUrl, '', currentToken)
 }
 
@@ -285,21 +669,38 @@ function bindLifecycle() {
   lifecycleBound = true
   const onBackground = () => {
     appActive = false
-    clearRetry()
+    if (keepAliveState.supported) {
+      void KeepAliveWs.setAppForeground({ foreground: false }).catch(() => {})
+    }
+    if (!usingNativeTransport) {
+      clearRetry()
+    }
   }
   const tryResume = () => {
     appActive = true
+    if (keepAliveState.supported) {
+      void KeepAliveWs.setAppForeground({ foreground: true }).catch(() => {})
+      void refreshBatteryOptimizationStatus()
+    }
     if (intentionalClose || !wsClient.hostUrl || !currentToken) return
     const now = Date.now()
     if (now - lastResumeAt < 500) return
     lastResumeAt = now
+
+    if (usingNativeTransport) {
+      void syncNativeSnapshotOnResume()
+      return
+    }
+
     if (!socket || socket.readyState !== WebSocket.OPEN || wsClient.status !== 'connected') {
+      startGracePeriod()
       reconnectNow()
       return
     }
     if (wsClient.capabilities.includes('ping')) {
       sendPing(RESUME_PING_TIMEOUT_MS)
     } else {
+      startGracePeriod()
       reconnectNow()
     }
   }
@@ -333,13 +734,51 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
     detachAndClose(old)
   }
 
+  if (wsClient.appState || retryAttempt > 0) {
+    startGracePeriod()
+  }
+
   wsClient.status = retryAttempt > 0 ? 'reconnecting' : 'connecting'
   wsClient.notice = retryAttempt > 0 ? '连接中断，正在重连…' : '正在连接电脑…'
 
+  if (isNativeKeepAliveActive()) {
+    ensureNativeListeners()
+    usingNativeTransport = true
+    const urls = Array.from(new Set([url, ...candidateUrls].map(normalizeServerUrl).filter(Boolean)))
+    void KeepAliveWs.setAppForeground({ foreground: appActive && !document.hidden }).catch(() => {})
+    void KeepAliveWs.connect({
+      url,
+      urls,
+      pairKey,
+      token,
+      hostName: wsClient.hostName,
+      clientId: hostStore.getClientId(),
+      deviceName: hostStore.getDeviceName(),
+      platform: Capacitor.getPlatform(),
+      notifyEnabled: notifyState.enabled
+    })
+      .then(() => {
+        keepAliveState.serviceRunning = true
+      })
+      .catch(() => {
+        // Fallback cleanly to WebView WebSocket if ForegroundService could not start
+        usingNativeTransport = false
+        keepAliveState.serviceRunning = false
+        openWebViewSocket(url)
+      })
+    return
+  }
+
+  usingNativeTransport = false
+  openWebViewSocket(url)
+}
+
+function openWebViewSocket(url: string) {
   let ws: WebSocket
   try {
     ws = new WebSocket(wsUrlFromHttp(url))
-  } catch (e) {
+  } catch {
+    clearGracePeriod()
     wsClient.status = 'error'
     wsClient.error = '服务器地址无效'
     wsClient.notice = ''
@@ -355,6 +794,7 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
     detachAndClose(ws)
     if (currentPairKey && !currentToken) {
       currentPairKey = ''
+      clearGracePeriod()
       wsClient.status = 'error'
       wsClient.notice = ''
       wsClient.error = '连接超时，请确认电脑端已开启服务及网络 / 公网穿透正常。'
@@ -380,115 +820,9 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
 
   ws.onmessage = (event) => {
     if (socket !== ws) return
-    let msg: Record<string, any>
-    try {
-      msg = JSON.parse(event.data)
-    } catch {
-      return
-    }
-    if (pongTimer !== undefined) {
-      window.clearTimeout(pongTimer)
-      pongTimer = undefined
-    }
-    if (msg.type === 'pong') {
-      return
-    }
-    if (msg.type === 'pending') {
-      clearConnectTimer()
-      currentPairKey = ''
-      currentToken = ''
-      wsClient.pendingDeviceId = String(msg.id ?? '')
-      if (typeof msg.hostName === 'string' && msg.hostName) wsClient.hostName = msg.hostName
-      wsClient.status = 'pending'
-      wsClient.notice = `请在电脑上核对设备码 ${wsClient.pendingDeviceId} 并允许访问`
-      return
-    }
-    if (msg.type === 'state') {
-      clearConnectTimer()
+    handleIncomingPayload(String(event.data ?? ''), url, () => {
       authedOnThisSocket = true
-      const wasOffline = wsClient.status !== 'connected'
-      retryAttempt = 0
-      currentPairKey = ''
-      wsClient.status = 'connected'
-      wsClient.pendingDeviceId = ''
-      wsClient.notice = ''
-      if (typeof msg.hostId === 'string' && msg.hostId) {
-        currentHostId = msg.hostId
-        wsClient.hostId = msg.hostId
-      }
-      if (typeof msg.hostName === 'string' && msg.hostName) {
-        wsClient.hostName = msg.hostName
-      }
-      if (Array.isArray(msg.capabilities)) {
-        wsClient.capabilities = msg.capabilities.filter((c): c is string => typeof c === 'string')
-      }
-      const msgUrls = Array.isArray(msg.urls)
-        ? msg.urls.filter((u: unknown): u is string => typeof u === 'string' && Boolean(u))
-        : undefined
-      const tokenToSave = typeof msg.token === 'string' && msg.token ? msg.token : currentToken
-      if (tokenToSave) {
-        currentToken = tokenToSave
-        const saved = hostStore.upsertHost({
-          url,
-          token: tokenToSave,
-          name: wsClient.hostName || undefined,
-          hostId: wsClient.hostId || undefined,
-          urls: msgUrls,
-          deviceId: typeof msg.deviceId === 'string' && msg.deviceId ? msg.deviceId : undefined
-        })
-        wsClient.connectingHostId = saved.id
-        wsClient.connectingHostName = saved.name
-        candidateUrls = saved.urls?.length ? [...saved.urls] : [url]
-        candidateIdx = Math.max(0, candidateUrls.indexOf(url))
-      }
-      wsClient.appState = msg.state as MobileState
-      wsClient.detail =
-        msg.detail && msg.detail.id === watchedJobId ? (msg.detail as MobileDetail) : undefined
-      if (wasOffline && watchedJobId) {
-        ws.send(JSON.stringify({ type: 'watch', job: watchedJobId }))
-      }
-      startHeartbeat()
-      listeners.state.forEach((fn) => fn(msg.state, wsClient.detail))
-      return
-    }
-    if (msg.type === 'output' && wsClient.detail && wsClient.detail.id === msg.id) {
-      wsClient.detail.output = String(msg.output ?? '')
-      return
-    }
-    if (msg.type === 'sent') {
-      wsClient.sending = false
-      listeners.sent.forEach((fn) => fn(String(msg.id ?? '')))
-      return
-    }
-    if (msg.type === 'decided') {
-      wsClient.deciding = false
-      listeners.decided.forEach((fn) => fn(String(msg.id ?? ''), String(msg.action ?? '')))
-      return
-    }
-    if (msg.type === 'notify') {
-      const payload: MobileNotifyPayload = {
-        taskId: String(msg.taskId ?? ''),
-        spaceId: typeof msg.spaceId === 'string' && msg.spaceId ? msg.spaceId : undefined,
-        status: (typeof msg.status === 'string' ? msg.status : 'chat') as MobileNotifyStatus,
-        isChat: Boolean(msg.isChat),
-        title: String(msg.title ?? 'Moyu Agent'),
-        body: String(msg.body ?? ''),
-        at: typeof msg.at === 'number' ? msg.at : Date.now()
-      }
-      listeners.notify.forEach((fn) => fn(payload))
-      return
-    }
-    if (msg.type === 'error') {
-      wsClient.sending = false
-      wsClient.deciding = false
-      const text = String(msg.text ?? '操作失败')
-      wsClient.error = text
-      listeners.error.forEach((fn) => fn(text))
-      return
-    }
-    if (typeof msg.type === 'string') {
-      rawListeners.get(msg.type)?.forEach((fn) => fn(msg))
-    }
+    })
   }
 
   ws.onclose = (event) => {
@@ -503,6 +837,7 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       wsClient.error = '连接中断，请检查会话记录后再决定是否重发。'
     }
     if (intentionalClose) {
+      clearGracePeriod()
       wsClient.status = 'idle'
       return
     }
@@ -511,31 +846,11 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
       return
     }
     if (event.code === 4003 || (event.code === 4001 && currentToken && !authedOnThisSocket)) {
-      hostStore.invalidateToken(url, currentHostId || undefined)
-      currentToken = ''
-      currentPairKey = ''
-      currentHostId = ''
-      candidateUrls = []
-      candidateIdx = 0
-      wsClient.connectingHostId = ''
-      wsClient.connectingHostName = ''
-      wsClient.pendingDeviceId = ''
-      wsClient.appState = undefined
-      wsClient.detail = undefined
-      wsClient.status = 'error'
-      wsClient.error = wsClient.error || '授权已失效或已被电脑端撤销，请重新配对。'
+      handleTerminalAuthFailure('授权已失效或已被电脑端撤销，请重新配对。', true)
       return
     }
     if ((event.code === 4001 && currentPairKey) || (!currentToken && !currentPairKey)) {
-      currentToken = ''
-      currentPairKey = ''
-      wsClient.connectingHostId = ''
-      wsClient.connectingHostName = ''
-      wsClient.pendingDeviceId = ''
-      wsClient.appState = undefined
-      wsClient.detail = undefined
-      wsClient.status = 'error'
-      wsClient.error = wsClient.error || '配对码无效或已过期，请在电脑端刷新后重试。'
+      handleTerminalAuthFailure('配对码无效或已过期，请在电脑端刷新后重试。', false)
       return
     }
     scheduleRetry(url)
@@ -543,6 +858,42 @@ function openSocket(rawUrl: string, pairKey: string, token: string) {
 
   ws.onerror = () => {
     // Handled by onclose
+  }
+}
+
+export async function setKeepAliveEnabled(enabled: boolean): Promise<void> {
+  setKeepAliveEnabledPreference(enabled)
+  if (!keepAliveState.supported) return
+
+  const hasActiveTarget = !intentionalClose && Boolean(wsClient.hostUrl && currentToken)
+  if (!enabled) {
+    keepAliveState.serviceRunning = false
+    try {
+      await KeepAliveWs.disconnect()
+    } catch {
+      // ignore
+    }
+    if (usingNativeTransport) {
+      usingNativeTransport = false
+      if (hasActiveTarget) {
+        retryAttempt = 0
+        startGracePeriod()
+        openSocket(wsClient.hostUrl, '', currentToken)
+      }
+    }
+    return
+  }
+
+  if (hasActiveTarget && !usingNativeTransport) {
+    if (socket) {
+      const old = socket
+      socket = undefined
+      detachAndClose(old)
+    }
+    clearAllTimers()
+    retryAttempt = 0
+    startGracePeriod()
+    openSocket(wsClient.hostUrl, '', currentToken)
   }
 }
 
@@ -556,6 +907,9 @@ export function connectWithPair(rawUrl: string, pairKey: string) {
   wsClient.connectingHostName = ''
   wsClient.appState = undefined
   wsClient.detail = undefined
+  if (keepAliveState.supported) {
+    void KeepAliveWs.watchJob({ jobId: '' }).catch(() => {})
+  }
   openSocket(rawUrl, pairKey.trim().replace(/\s+/g, ''), '')
 }
 
@@ -580,6 +934,9 @@ export function connectWithHost(host: SavedHost, preferredUrl?: string): boolean
   wsClient.appState = undefined
   wsClient.detail = undefined
   hostStore.setActiveHost(host.id)
+  if (keepAliveState.supported) {
+    void KeepAliveWs.watchJob({ jobId: '' }).catch(() => {})
+  }
   openSocket(startUrl, '', host.token)
   return true
 }
@@ -601,6 +958,9 @@ export function connectDirectToUrl(rawUrl: string, host: SavedHost): boolean {
   wsClient.appState = undefined
   wsClient.detail = undefined
   hostStore.setActiveHost(host.id)
+  if (keepAliveState.supported) {
+    void KeepAliveWs.watchJob({ jobId: '' }).catch(() => {})
+  }
   openSocket(normalized, '', host.token)
   return true
 }
@@ -608,10 +968,16 @@ export function connectDirectToUrl(rawUrl: string, host: SavedHost): boolean {
 export function disconnect() {
   intentionalClose = true
   clearAllTimers()
+  clearGracePeriod()
   if (socket) {
     const old = socket
     socket = undefined
     detachAndClose(old)
+  }
+  if (usingNativeTransport || keepAliveState.supported) {
+    usingNativeTransport = false
+    keepAliveState.serviceRunning = false
+    void KeepAliveWs.disconnect().catch(() => {})
   }
   currentPairKey = ''
   currentToken = ''
@@ -636,27 +1002,32 @@ export function disconnect() {
 export function watchJob(id: string) {
   watchedJobId = id
   wsClient.detail = undefined
-  if (socket?.readyState === WebSocket.OPEN && wsClient.status === 'connected') {
-    socket.send(JSON.stringify({ type: 'watch', job: id }))
+  if (keepAliveState.supported) {
+    void KeepAliveWs.watchJob({ jobId: id }).catch(() => {})
+  }
+  if (wsClient.status === 'connected') {
+    sendFrame(JSON.stringify({ type: 'watch', job: id }))
   }
 }
 
 export function sendMessage(payload: Omit<MobileSend, 'type'>): boolean {
-  if (!socket || socket.readyState !== WebSocket.OPEN || wsClient.status !== 'connected' || wsClient.sending) {
+  if (wsClient.status !== 'connected' || wsClient.sending) {
     return false
   }
   wsClient.sending = true
   wsClient.error = ''
-  socket.send(JSON.stringify({ type: 'send', ...payload } satisfies MobileSend))
-  return true
+  const ok = sendFrame(JSON.stringify({ type: 'send', ...payload } satisfies MobileSend))
+  if (!ok) wsClient.sending = false
+  return ok
 }
 
 export function decideJob(payload: Omit<MobileDecide, 'type'>): boolean {
-  if (!socket || socket.readyState !== WebSocket.OPEN || wsClient.status !== 'connected' || wsClient.deciding) {
+  if (wsClient.status !== 'connected' || wsClient.deciding) {
     return false
   }
   wsClient.deciding = true
   wsClient.error = ''
-  socket.send(JSON.stringify({ type: 'decide', ...payload } satisfies MobileDecide))
-  return true
+  const ok = sendFrame(JSON.stringify({ type: 'decide', ...payload } satisfies MobileDecide))
+  if (!ok) wsClient.deciding = false
+  return ok
 }

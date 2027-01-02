@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import type { SavedHost } from '@/types/protocol'
 import { hostStore } from '@/services/hostStore'
 import { tipsStore } from '@/services/tipsStore'
@@ -13,7 +13,18 @@ import {
   sendTestNotification,
   setNotificationsEnabled
 } from '@/services/notificationService'
-import { connectWithHost, disconnect, reconnectNow, wsClient } from '@/services/wsClient'
+import {
+  keepAliveState,
+  refreshBatteryOptimizationStatus,
+  requestIgnoreBatteryOptimizations
+} from '@/services/keepAliveService'
+import {
+  connectWithHost,
+  disconnect,
+  reconnectNow,
+  setKeepAliveEnabled,
+  wsClient
+} from '@/services/wsClient'
 import AppIcon, { type IconName } from './AppIcon.vue'
 
 const emit = defineEmits<{
@@ -108,6 +119,34 @@ async function handleTestNotify() {
   const res = await sendTestNotification()
   emit('toast', res.message)
 }
+
+async function handleToggleKeepAlive() {
+  const next = !keepAliveState.enabled
+  await setKeepAliveEnabled(next)
+  emit(
+    'toast',
+    next
+      ? '已开启后台长连接保活（连接后通知栏将显示常驻状态）'
+      : '已关闭后台保活，切后台后连接可能被系统暂停'
+  )
+}
+
+async function handleRequestBatteryIgnore() {
+  const res = await requestIgnoreBatteryOptimizations()
+  if (res.ignoring) {
+    emit('toast', '已在电池优化白名单中，无需重复设置')
+  } else if (res.requested) {
+    emit('toast', '请在系统弹窗或设置中允许 Moyu Agent 忽略电池优化')
+  } else {
+    emit('toast', '未能打开电池优化设置，请在系统应用管理中手动开启后台无限制')
+  }
+}
+
+onMounted(() => {
+  if (keepAliveState.supported) {
+    void refreshBatteryOptimizationStatus()
+  }
+})
 </script>
 
 <template>
@@ -254,6 +293,54 @@ async function handleTestNotify() {
           <AppIcon :name="opt.icon" :size="15" />
           <span>{{ opt.label }}</span>
         </button>
+      </div>
+    </div>
+
+    <!-- Background Keep-Alive (Android Native) -->
+    <div v-if="keepAliveState.supported" class="hub-group">
+      <div class="hub-group-head">
+        <h2>后台保活</h2>
+      </div>
+      <div class="card about-card">
+        <div class="setting-row">
+          <div class="setting-label-col">
+            <span class="setting-label">后台长连接保活</span>
+            <small class="setting-hint">
+              通过系统前台服务在锁屏与切后台期间维持连接和消息推送，通知栏会显示静音常驻状态
+            </small>
+          </div>
+          <button
+            type="button"
+            class="notify-switch"
+            role="switch"
+            :aria-checked="keepAliveState.enabled"
+            @click="handleToggleKeepAlive"
+          >
+            <span class="notify-switch-thumb"></span>
+          </button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label-col">
+            <span class="setting-label">忽略电池优化</span>
+            <small class="setting-hint">允许后台无限制运行，防止锁屏或国产系统清理后台连接</small>
+          </div>
+          <div class="notify-perm-actions">
+            <span
+              class="status-badge"
+              :class="keepAliveState.ignoringBatteryOptimizations ? 'online' : 'expired'"
+            >
+              {{ keepAliveState.ignoringBatteryOptimizations ? '已忽略' : '未开启' }}
+            </span>
+            <button
+              v-if="!keepAliveState.ignoringBatteryOptimizations"
+              type="button"
+              class="update-check-btn"
+              @click="handleRequestBatteryIgnore"
+            >
+              <span>去开启</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 

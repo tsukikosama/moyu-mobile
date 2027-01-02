@@ -9,6 +9,7 @@ import {
   disconnect,
   onWsEvent,
   reconnectNow,
+  restoreNativeConnectionIfActive,
   sendMessage,
   watchJob,
   wsClient
@@ -116,7 +117,10 @@ const placeholder = computed(() => {
 })
 
 const statusText = computed(() => {
-  if (wsClient.status === 'reconnecting') return '正在重连… · 点此重试'
+  if (wsClient.status === 'reconnecting') {
+    return wsClient.reconnectingGrace ? '连接恢复中…' : '正在重连… · 点此重试'
+  }
+  if (wsClient.status === 'connecting') return '正在连接…'
   if (!online.value) return '未连接 · 点此重连'
   if (currentJob.value) return phaseLabels[currentJob.value.phase]
   return wsClient.hostName || '已连接'
@@ -461,10 +465,13 @@ function handleBackButton() {
 onMounted(() => {
   initIdeaSync()
   offNotifications = initNotifications(openNotificationTarget)
-  const last = hostStore.activeHost.value ?? hostStore.hosts[0]
-  if (last && last.token && !last.authExpired) {
-    connectWithHost(last)
-  }
+  void restoreNativeConnectionIfActive().then((restored) => {
+    if (restored) return
+    const last = hostStore.activeHost.value ?? hostStore.hosts[0]
+    if (last && last.token && !last.authExpired) {
+      connectWithHost(last)
+    }
+  })
   if (Capacitor.isNativePlatform()) {
     void App.addListener('backButton', handleBackButton).then((handle) => {
       if (unmounted) {
@@ -528,7 +535,7 @@ onBeforeUnmount(() => {
           </span>
           <span v-else class="topbar-status">
             <span class="status-dot" :class="{ online }"></span>
-            {{ online ? '已连接' : '未连接' }}
+            {{ online ? '已连接' : (wsClient.status === 'connecting' || wsClient.reconnectingGrace ? '连接中…' : '未连接') }}
           </span>
         </div>
         <span class="icon-spacer"></span>

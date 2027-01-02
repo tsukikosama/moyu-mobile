@@ -3,6 +3,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { App } from '@capacitor/app'
 import { Haptics, NotificationType } from '@capacitor/haptics'
 import type { MobileNotifyPayload } from '@/types/protocol'
+import { syncNativeNotifyEnabled } from './keepAliveService'
 
 const ENABLED_STORAGE_KEY = 'moyu_mobile_notify_enabled_v1'
 const ASKED_STORAGE_KEY = 'moyu_mobile_notify_asked_v1'
@@ -127,6 +128,7 @@ export async function openNotificationSettings(): Promise<void> {
 export async function setNotificationsEnabled(enabled: boolean): Promise<{ enabled: boolean; granted: boolean }> {
   notifyState.enabled = enabled
   writeEnabled(enabled)
+  void syncNativeNotifyEnabled(enabled)
   if (!enabled) {
     return { enabled: false, granted: notifyState.permission === 'granted' }
   }
